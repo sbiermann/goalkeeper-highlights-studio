@@ -1,6 +1,6 @@
 # Goalkeeper Highlights Studio
 
-**Version 0.14.0 (V14)**
+**Version 0.15.4 (V15.0.4)**
 
 Lokale CLI-Anwendung zur automatischen Erkennung und Erstellung von Torwart-Highlights aus Fußballvideos. Die Pipeline kombiniert YOLO11 (Ultralytics), ByteTrack, eine zeitbasierte Ereignislogik, SQLite, FFmpeg und optional Qwen-Vision-Modelle.
 
@@ -15,7 +15,28 @@ Lokale CLI-Anwendung zur automatischen Erkennung und Erstellung von Torwart-High
 - **Recovery-Pass**: Zusätzlicher Durchlauf zur Erkennung möglicherweise übersehener Aktionen.
 - **Clip-Erstellung**: Automatischer Schnitt und Zusammenbau der Highlights mit FFmpeg.
 - **Umfangreiche Berichte**: HTML-Reports mit eingebetteten Videos (HTML5-Player), SQLite-Datenbank und JSON/CSV-Exporte.
-- **Diagnose**: Automatisches Debug-Paket (`goalkeeper_highlights_debug_v0.14.0.zip`) für detaillierte Fehleranalysen ohne Videodateien.
+- **Diagnose**: Automatisches Debug-Paket (`goalkeeper_highlights_debug_v0.15.4.zip`) für detaillierte Fehleranalysen ohne Videodateien.
+
+## V15.0.4: Boundary-Finishing und Diagnostic-Fallbacks
+
+V15.0.4 stabilisiert die verbleibenden Grenzen aus dem V15.0.3-Realtest: stationäre Keeper-Control-Distributionen erhalten einen längeren sichtbaren Abschluss (auch über nahtlose Quelldateigrenzen), Strong-Release- und starke gemergte Catch/Control-Aktionen erhalten gezielte zusätzliche Tails. Breite Diagnostic-Recovery- und Diagnostic-Clearance-Merges besitzen nun produktionssichere Trigger-/Action-Fallbacks, wenn absorbierte Child-Kandidaten beim finalen Clip-Planning nicht mehr vorhanden sind. Bereits validierte Restart-Control- und Recovery-Reject-Entscheidungen bleiben unverändert.
+
+## V15.0.3: Stabilisierung der Aktionsgrenzen
+
+V15.0.3 stabilisiert die im vollständigen V15.0.2-Sichtungslauf auffälligen Clipgrenzen: unreleased Keeper-Control-Distributionen bleiben bis zum sichtbaren Ende der Aktion erhalten, Strong-Release- und Merge-Tails werden gezielt verlängert, lange Restart-Control-Aktionen werden nicht mehr vor ihrem beobachteten Aktionsende gekappt und breite Diagnostic-Recovery-Merges auf den stärksten konkreten Child-Event fokussiert. Zusätzlich benötigt der reine Keeper-Dynamics-Recovery-Rescue nun bestätigende Kontakt-, Ballbesitz- oder Distanz-Evidenz, um Motion-only False Positives zu verhindern.
+
+## V15.0.2: Recovery-Trim-Fix
+
+V15.0.2 korrigiert ausschließlich das Active-Window-Trimming für breit gemergte Sustained-Pressure-Recovery-Highlights. Der spezifische Sustained-Pressure-Rescue-Marker bleibt nun auch nach der erneuten Interaktionsvalidierung des gemergten Kandidaten erhalten, sodass der bereits in V15.0.1 vorhandene 22-Sekunden-Trim tatsächlich angewendet wird. Erkennung, Acceptance-Regeln und die übrigen V15/V15.0.1-Fixes bleiben unverändert.
+
+## V15.0.1: gezielte Validierungsfixes
+
+V15.0.1 behebt drei im V15-Validierungslauf verbliebene Randfälle: Bootstrap-Recovery am Videoanfang kann mit konservativer Evidenz akzeptiert werden, ein Distribution-Minimum-Tail darf bei nahtlos aufeinanderfolgenden Kamera-Dateien die Dateigrenze um den benötigten Rest überqueren, und breit gemergte Sustained-Pressure-Recovery-Clips werden auf das aktive 22-Sekunden-Fenster zugeschnitten.
+
+## V15: Recovery- und Aktionsgrenzen
+
+V15 baut auf der V14-Exportpipeline auf und verbessert gezielt die Erkennung aus dem Validierungsspiel: Aktionen während des Keeper-Bootstraps können aus bereits gespeicherten Detections nachträglich recovered werden, schwache Recovery-Overrides werden blockiert, Catch/Control→Distribution erhält einen konservativen Rescue-Pfad und akzeptierte Distributionen behalten mindestens 2,5 s sichtbaren Kontext nach dem erkannten Aktionsende. Die V14-Separatoren und `--rebuild-highlights-only` bleiben unverändert.
+
 
 ## V14: Highlight-Separatoren im Gesamtvideo
 
@@ -175,7 +196,7 @@ Die Ergebnisse werden im Ordner `<video>_goalkeeper_highlights/` gespeichert:
 ## Debug-Paket
 
 Nach jedem erfolgreichen Lauf wird automatisch ein Debug-Paket erstellt:
-`goalkeeper_highlights_debug_v0.14.0.zip`
+`goalkeeper_highlights_debug_v0.15.4.zip`
 
 Dieses Paket enthält **keine Videodateien**, sondern wichtige Diagnosedaten:
 - `candidate_pipeline_trace.json`: Komplette Historie aller Kandidaten.

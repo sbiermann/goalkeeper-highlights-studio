@@ -1,4 +1,4 @@
-Current release: 0.14.0 (V14). Separator cards in the combined highlight video are completed; the validated 0.13 detection/analysis baseline remains unchanged. Next quality focus remains clips 21+ and validation on additional videos.
+Current release: 0.15.4 (V15.0.4). Separator cards in the combined highlight video are completed; the validated 0.13 detection/analysis baseline remains unchanged. Next quality focus remains clips 21+ and validation on additional videos.
 
 # Roadmap
 
@@ -186,3 +186,12 @@ Validate action-aware clip boundaries on complete matches, especially set pieces
 
 ## Version 0.13.5
 Verified audit/stabilization release with last-source analysis and an explicit feature verification matrix.
+
+
+## 0.15.0 completed
+
+- Bootstrap-window recovery from stored detections.
+- Recovery override guard plus independent keeper-dynamics / sustained-pressure rescue paths.
+- Catch/control-to-distribution rescue for strong contact evidence.
+- Minimum 2.5 s distribution tail after observed action end.
+- V14 complete-video export behavior preserved.

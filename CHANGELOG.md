@@ -1,3 +1,42 @@
+## 0.15.4 (V15.0.4)
+
+- Longer stationary keeper-control tails, including across contiguous source-file boundaries.
+- +2 s for the remaining strong-release and merged catch/control tail cases.
+- Production trigger/action fallbacks for broad diagnostic recovery/clearance merges when child candidates were already absorbed.
+- V15.0.3 restart-control and motion-only recovery rejection behavior remains unchanged.
+
+## 0.15.3 (V15.0.3)
+
+- Stabilizes clip boundaries from the V15.0.2 validation run without changing the established accepted/rejected decisions outside the targeted recovery false positive.
+- Keeps unreleased keeper-control distributions visible longer and preserves that tail across contiguous camera files.
+- Extends strong controlled-release and merged catch/control tails where the visible keeper action was still being cut short.
+- Prevents restart-control compaction from ending before a long observed keeper action, including stoppages before a goal kick.
+- Focuses broad diagnostic recovery/clearance merges on the strongest concrete child action instead of exporting the full diagnostic envelope.
+- Tightens keeper-dynamics-only recovery rescue so motion requires corroborating contact, possession, or close ball proximity.
+
+## 0.15.2 (V15.0.2)
+
+- Fix: Der spezifische `recovery_sustained_pressure_rescue`-Marker bleibt bei der finalen Interaktionsvalidierung gemergter Recovery-Kandidaten erhalten.
+- Dadurch greift das in V15.0.1 eingeführte Active-Window-Trimming für den validierten Clip-26-Fall tatsächlich und entfernt den langen inaktiven Lead-in.
+- Keine Änderungen an Detection-Thresholds, Acceptance-Regeln oder den übrigen V15/V15.0.1-Fixes.
+- Regressionstest reproduziert den echten Fehlerpfad ohne vorab gesetzten Sustained-Pressure-Marker.
+
+## 0.15.1 (V15.0.1)
+
+- Bootstrap-Recovery am Videoanfang erhält einen eng begrenzten Evidenz-Rescue; spätere schwache Recovery-Kandidaten bleiben davon unberührt.
+- Akzeptierte Distributionen behalten ihren konfigurierten Mindest-Tail auch über eine exakt zusammenhängende Kamera-Dateigrenze, ohne Cross-Source-Clips global freizuschalten.
+- Sustained-Pressure-Recovery wird nach erfolgreichem Rescue auf ein aktives 22-Sekunden-Fenster zugeschnitten, um lange inaktive Lead-ins zu entfernen.
+- Regressionstests für die drei V15-Validierungsfälle ergänzt.
+
+## 0.15.0 (V15)
+
+- Recovers keeper actions that happen during the automatic goalkeeper bootstrap window by reusing already stored detections; no second YOLO pass is required.
+- Adds a recovery override guard so optimistic recovery geometry cannot promote a scene when final keeper-interaction evidence is absent.
+- Adds conservative distribution-control rescue paths for catch/control followed by distribution, including low-motion controls with strong contact/ball/identity evidence.
+- Adds two independent recovery rescue paths: strong keeper dynamics and sustained close-pressure evidence. This keeps no-contact set-piece pressure recoverable without globally lowering interaction thresholds.
+- Ensures accepted distribution clips retain at least 2.5 seconds after the observed action end (subject to source/max-duration bounds).
+- Keeps V14 complete-video separator/rebuild behavior unchanged.
+
 ## 0.14.0 (V14)
 - Finalized release on top of the validated 0.13 detection/analysis baseline, with no intended behavior changes to detection, tracking, candidate scoring, boundary thresholds, recovery logic, or accepted/rejected decisions.
 - Added separator/title cards only between clips in the combined `goalkeeper_highlights.mp4`; no separator before the first highlight and none after the last highlight.

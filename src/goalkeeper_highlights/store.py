@@ -159,6 +159,32 @@ class AnalysisStore:
         self.connection.commit()
 
 
+    def backfill_keeper_track_before(self, *, track_id: int, end_timestamp: float) -> int:
+        """Attach the bootstrap-selected keeper track to stored early frames.
+
+        During automatic bootstrap the detector already stores person/ball detections,
+        but ``frames.keeper_track_id`` is still empty.  Backfilling only frames where
+        the selected person track actually exists lets the normal recovery passes
+        inspect actions that happened before keeper identity was locked.
+        """
+        with self.connection:
+            cursor = self.connection.execute(
+                """
+                UPDATE frames
+                   SET keeper_track_id=?
+                 WHERE timestamp <= ?
+                   AND keeper_track_id IS NULL
+                   AND EXISTS (
+                       SELECT 1 FROM detections d
+                        WHERE d.frame_index=frames.frame_index
+                          AND d.class_id=0
+                          AND d.track_id=?
+                   )
+                """,
+                (int(track_id), float(end_timestamp), int(track_id)),
+            )
+        return max(0, int(cursor.rowcount or 0))
+
     def recovery_observations(self) -> list[dict[str, Any]]:
         """Return per-frame keeper/ball geometry for the generic missed-action pass."""
         rows = self.connection.execute(

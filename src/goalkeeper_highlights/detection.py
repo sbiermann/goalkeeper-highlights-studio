@@ -791,6 +791,45 @@ def _has_real_keeper_interaction(candidate: Candidate, clips_cfg: dict[str, Any]
     )
     candidate.interaction_score = interaction_score
 
+    # V15: two conservative evidence paths derived from the V14 validation game.
+    # They deliberately use final Candidate metrics rather than the optimistic
+    # recovery-pass score so a geometrical recovery hit cannot override a later
+    # absence of keeper interaction.
+    strong_distribution_control = (
+        candidate.category in {"distribution", "goalkeeper_distribution"}
+        and candidate.ball_confidence >= float(validation.get("distribution_control_min_ball_confidence", 0.40))
+        and candidate.identity_confidence >= float(validation.get("distribution_control_min_identity_confidence", 0.70))
+        and (
+            (
+                candidate.contact_frames >= int(validation.get("distribution_control_min_contact_frames", 5))
+                and candidate.keeper_motion >= float(validation.get("distribution_control_min_keeper_motion", 0.15))
+            )
+            or (
+                candidate.contact_frames >= int(validation.get("distribution_control_static_min_contact_frames", 8))
+                and candidate.ball_confidence >= float(validation.get("distribution_control_static_min_ball_confidence", 0.65))
+            )
+        )
+    )
+    recovery_dynamics_corroborated = (
+        candidate.contact_frames >= int(validation.get("recovery_keeper_dynamics_min_contact_frames", 2))
+        or candidate.possession_duration >= float(validation.get("recovery_keeper_dynamics_min_possession_seconds", 0.20))
+        or candidate.min_normalized_distance <= float(validation.get("recovery_keeper_dynamics_max_distance", 0.30))
+    )
+    strong_recovery_keeper_dynamics = (
+        candidate.recovery_candidate
+        and candidate.keeper_motion >= float(validation.get("recovery_keeper_dynamics_min_motion", 0.75))
+        and candidate.ball_confidence >= float(validation.get("recovery_keeper_dynamics_min_ball_confidence", 0.30))
+        and candidate.identity_confidence >= float(validation.get("recovery_keeper_dynamics_min_identity_confidence", 0.60))
+        and recovery_dynamics_corroborated
+    )
+    sustained_recovery_pressure = (
+        candidate.recovery_candidate
+        and candidate.contact_frames >= int(validation.get("recovery_pressure_min_contact_frames", 10))
+        and candidate.ball_confidence >= float(validation.get("recovery_pressure_min_ball_confidence", 0.50))
+        and candidate.identity_confidence >= float(validation.get("recovery_pressure_min_identity_confidence", 0.70))
+        and candidate.event_score >= float(validation.get("recovery_pressure_min_event_score", 0.60))
+    )
+
     static_contact = candidate.contact_frames >= suspicious_frames and dynamics < motion_floor and candidate.keeper_motion < motion_floor
     
     # New logic: genuine interaction requires either dynamics or enough contact frames with some motion
@@ -815,6 +854,26 @@ def _has_real_keeper_interaction(candidate: Candidate, clips_cfg: dict[str, Any]
         and candidate.direction_change < motion_floor
     )
 
+    # V15.0.1: the first seconds can only be evaluated after automatic keeper
+    # bootstrap has selected Keeper #1. Keep this rescue strictly inside the
+    # configured bootstrap-recovery window so later weak recovery hits (for
+    # example the V15 clip-1 false positive) cannot use it.
+    bootstrap_recovery_rescue = (
+        candidate.recovery_candidate
+        and float(candidate.score_breakdown.get("bootstrap_recovery_candidate", 0.0)) > 0.0
+        and candidate.trigger_time <= float(validation.get("bootstrap_recovery_max_seconds", 20.0))
+        and candidate.contact_frames >= int(validation.get("bootstrap_recovery_min_contact_frames", 2))
+        and candidate.ball_confidence >= float(validation.get("bootstrap_recovery_min_ball_confidence", 0.40))
+        and candidate.identity_confidence >= float(validation.get("bootstrap_recovery_min_identity_confidence", 0.70))
+        and candidate.event_score >= float(validation.get("bootstrap_recovery_min_event_score", 0.55))
+        and float(candidate.score_breakdown.get("recovery_keeper_motion", 0.0))
+            >= float(validation.get("bootstrap_recovery_min_pass_keeper_motion", 0.30))
+    )
+    if bootstrap_recovery_rescue:
+        candidate.score_breakdown["bootstrap_recovery_rescue"] = 1.0
+        candidate.score_breakdown["interaction_validation"] = 1.0
+        return True
+
     # Diagnostic uncovered-activity candidates must always pass the dedicated
     # recovery threshold or the contextual rescue. Previously a two-frame
     # overlap with keeper motion could bypass the recovery threshold through the
@@ -822,6 +881,14 @@ def _has_real_keeper_interaction(candidate: Candidate, clips_cfg: dict[str, Any]
     if candidate.category == "recovery_uncovered_activity":
         minimum_recovery_score = float(validation.get("minimum_recovery_interaction_score", 0.45))
         if interaction_score < minimum_recovery_score:
+            if strong_recovery_keeper_dynamics:
+                candidate.score_breakdown["recovery_keeper_dynamics_rescue"] = 1.0
+                candidate.score_breakdown["interaction_validation"] = 1.0
+                return True
+            if sustained_recovery_pressure:
+                candidate.score_breakdown["recovery_sustained_pressure_rescue"] = 1.0
+                candidate.score_breakdown["interaction_validation"] = 1.0
+                return True
             if _has_contextual_recovery_rescue(candidate, clips_cfg):
                 candidate.score_breakdown["recovery_contextual_rescue_applied"] = 1.0
                 candidate.score_breakdown["interaction_validation"] = 1.0
@@ -831,6 +898,10 @@ def _has_real_keeper_interaction(candidate: Candidate, clips_cfg: dict[str, Any]
             candidate.score_breakdown["interaction_validation"] = -1.0
             return False
     
+    if strong_distribution_control:
+        genuine_interaction = True
+        candidate.score_breakdown["distribution_control_rescue"] = 1.0
+
     if not genuine_interaction:
         if candidate.recovery_candidate:
             # Native recovery-pass candidates store their strongest motion evidence in
@@ -838,6 +909,40 @@ def _has_real_keeper_interaction(candidate: Candidate, clips_cfg: dict[str, Any]
             # the strict generic threshold, but allow that independent evidence to rescue
             # a clearly dynamic recovery candidate.
             if interaction_score < float(validation.get("minimum_recovery_interaction_score", 0.45)):
+                weak_final_recovery_evidence = (
+                    candidate.keeper_motion < motion_floor
+                    and candidate.keeper_lateral_motion < motion_floor
+                    and max(candidate.approach_speed, candidate.departure_speed, candidate.direction_change) < motion_floor
+                    and candidate.possession_duration < 0.5
+                    and candidate.contact_frames < int(validation.get("recovery_pressure_min_contact_frames", 10))
+                )
+                single_frame_dynamic_recovery = (
+                    int(candidate.score_breakdown.get("recovery_frames", 0)) == 1
+                    and _has_strong_recovery_pass_evidence(candidate, clips_cfg)
+                )
+                if weak_final_recovery_evidence and not single_frame_dynamic_recovery:
+                    candidate.accepted = False
+                    candidate.rejection_reason = "insufficient_recovery_interaction_score"
+                    candidate.score_breakdown["recovery_override_guard"] = 1.0
+                    candidate.score_breakdown["interaction_validation"] = -1.0
+                    return False
+                if single_frame_dynamic_recovery:
+                    candidate.score_breakdown["recovery_pass_evidence_rescue"] = 1.0
+                    candidate.score_breakdown["interaction_validation"] = 1.0
+                    return True
+                if strong_recovery_keeper_dynamics:
+                    candidate.score_breakdown["recovery_final_evidence_rescue"] = 1.0
+                    candidate.score_breakdown["recovery_keeper_dynamics_rescue"] = 1.0
+                    candidate.score_breakdown["interaction_validation"] = 1.0
+                    return True
+                if sustained_recovery_pressure:
+                    # Keep the specific rescue reason after candidate merging.
+                    # V15.0.1 only recorded the generic final-evidence marker here,
+                    # so the later active-window trim could not recognize clip 26.
+                    candidate.score_breakdown["recovery_final_evidence_rescue"] = 1.0
+                    candidate.score_breakdown["recovery_sustained_pressure_rescue"] = 1.0
+                    candidate.score_breakdown["interaction_validation"] = 1.0
+                    return True
                 if _has_strong_recovery_pass_evidence(candidate, clips_cfg):
                     # Keep the pre-validation merged window. Once rescued, normal clip
                     # planning would otherwise apply recovery category pre/post-roll and
@@ -875,6 +980,7 @@ def _has_real_keeper_interaction(candidate: Candidate, clips_cfg: dict[str, Any]
     weak_distribution_without_release = (
         candidate.category in {"distribution", "goalkeeper_distribution"}
         and not weak_distribution_phase_context
+        and not strong_distribution_control
         and candidate.contact_frames <= 8
         and candidate.possession_duration < 0.75
         and candidate.event_score < 0.50
@@ -1033,7 +1139,8 @@ def recover_missed_keeper_actions(store, existing: list[Candidate], duration: fl
             heuristic_score=score, quality_score=score, event_score=score, acceptance_threshold=0.40,
             score_breakdown={"recovery_proximity": 1-min_distance/close_limit, "recovery_keeper_motion": max_keeper_motion,
                              "recovery_ball_motion": max_ball_motion, "recovery_approach": max_approach,
-                             "recovery_frames": len(group)},
+                             "recovery_frames": len(group),
+                             "bootstrap_recovery_candidate": 1.0 if start_t <= 20.0 else 0.0},
             action_start=max(0.0, start_t-before), action_end=end_t,
             clip_boundary_reason="dynamic_recovery_pass", recovery_candidate=True,
         ))
@@ -1562,6 +1669,21 @@ def extend_and_chain_clip_windows(items: list[Candidate], duration: float, clips
             else:
                 legacy.append(candidate)
         return legacy
+
+    # Preserve the pre-merge action evidence so late clip-boundary stabilization can
+    # focus broad diagnostic merges on the strongest concrete child action.
+    source_candidate_snapshots = {
+        candidate.candidate_id: {
+            "accepted": candidate.accepted,
+            "category": candidate.category,
+            "action_start": candidate.action_start,
+            "action_end": candidate.action_end,
+            "contact_frames": candidate.contact_frames,
+            "event_score": candidate.event_score,
+        }
+        for candidate in items
+        if candidate.candidate_id
+    }
 
     default_before = max(0.0, float(clips_cfg.get("seconds_before", 5.0)))
     default_after = max(0.0, float(clips_cfg.get("seconds_after", 4.0)))
@@ -2452,6 +2574,62 @@ def extend_and_chain_clip_windows(items: list[Candidate], duration: float, clips
     merged_moderate_post_roll = max(0.0, float(clips_cfg.get("catch_control_merged_moderate_post_roll_seconds", 6.0)))
     diagnostic_save_trailing_core = max(6.0, float(clips_cfg.get("diagnostic_save_trailing_core_seconds", 10.0)))
     distribution_compact_release_extra_tail = max(0.0, float(clips_cfg.get("distribution_compact_release_extra_tail_seconds", 2.0)))
+    distribution_strong_release_extra_tail = max(
+        distribution_compact_release_extra_tail,
+        float(clips_cfg.get("distribution_strong_release_extra_tail_seconds", distribution_compact_release_extra_tail)),
+    )
+    distribution_unreleased_control_tail = max(
+        0.0,
+        float(clips_cfg.get("distribution_unreleased_control_tail_seconds", 0.0)),
+    )
+    distribution_unreleased_stationary_control_tail = max(
+        distribution_unreleased_control_tail,
+        float(clips_cfg.get("distribution_unreleased_stationary_control_tail_seconds", distribution_unreleased_control_tail)),
+    )
+    distribution_unreleased_stationary_max_departure = max(
+        0.0,
+        float(clips_cfg.get("distribution_unreleased_stationary_max_departure_speed", 0.5)),
+    )
+    restart_control_rescue_action_tail = max(
+        0.0,
+        float(clips_cfg.get("restart_control_rescue_action_tail_seconds", 0.0)),
+    )
+    restart_control_rescue_long_possession_min = max(
+        0.0,
+        float(clips_cfg.get("restart_control_rescue_long_possession_min_seconds", 999999.0)),
+    )
+    restart_control_rescue_long_contact_min = max(
+        1,
+        int(clips_cfg.get("restart_control_rescue_long_contact_min_frames", 999999)),
+    )
+    catch_control_merged_core_minimum_tail = max(
+        0.0,
+        float(clips_cfg.get("catch_control_merged_core_minimum_tail_seconds", 0.0)),
+    )
+    diagnostic_recovery_focus_pre = max(
+        0.0,
+        float(clips_cfg.get("diagnostic_recovery_focus_pre_seconds", 0.0)),
+    )
+    diagnostic_recovery_focus_post = max(
+        0.0,
+        float(clips_cfg.get("diagnostic_recovery_focus_post_seconds", 0.0)),
+    )
+    diagnostic_recovery_trigger_post = max(
+        diagnostic_recovery_focus_post,
+        float(clips_cfg.get("diagnostic_recovery_trigger_post_seconds", diagnostic_recovery_focus_post)),
+    )
+    diagnostic_clearance_focus_pre = max(
+        0.0,
+        float(clips_cfg.get("diagnostic_clearance_focus_pre_seconds", 0.0)),
+    )
+    diagnostic_clearance_focus_post = max(
+        0.0,
+        float(clips_cfg.get("diagnostic_clearance_focus_post_seconds", 0.0)),
+    )
+    diagnostic_clearance_trigger_start_offset = max(
+        0.0,
+        float(clips_cfg.get("diagnostic_clearance_trigger_start_offset_seconds", 0.0)),
+    )
     restart_recovery_compact_core_seconds = max(6.0, float(clips_cfg.get("distribution_restart_recovery_compact_core_seconds", 10.0)))
     restart_recovery_compact_min_action_seconds = max(6.0, float(clips_cfg.get("distribution_restart_recovery_compact_min_action_seconds", 12.0)))
     restart_recovery_compact_max_departure = max(0.0, float(clips_cfg.get("distribution_restart_recovery_compact_max_departure_speed", 10.0)))
@@ -2757,7 +2935,18 @@ def extend_and_chain_clip_windows(items: list[Candidate], duration: float, clips
             original_start = float(candidate.score_breakdown.get("restart_control_rescue_original_start", candidate.start))
             original_end = float(candidate.score_breakdown.get("restart_control_rescue_original_end", candidate.end))
             candidate.start = max(0.0, original_start)
-            candidate.end = min(duration, original_end, candidate.start + restart_control_rescue_max_clip_seconds)
+            compact_end = candidate.start + restart_control_rescue_max_clip_seconds
+            # A long, confirmed control can contain a legitimate stoppage (for example
+            # a substitution before a goal kick). Never compact such a clip before the
+            # observed keeper action actually ends.
+            if (
+                candidate.possession_duration >= restart_control_rescue_long_possession_min
+                and candidate.contact_frames >= restart_control_rescue_long_contact_min
+            ):
+                action_end = max(candidate.action_end or candidate.trigger_time, candidate.trigger_time)
+                compact_end = max(compact_end, action_end + restart_control_rescue_action_tail)
+                candidate.score_breakdown["restart_control_rescue_action_end_preserved"] = 1.0
+            candidate.end = min(duration, original_end, compact_end)
             candidate.clip_boundary_reason = "restart_control_rescue_compact_window"
             candidate.score_breakdown.update(
                 {
@@ -2848,7 +3037,7 @@ def extend_and_chain_clip_windows(items: list[Candidate], duration: float, clips
             and float(candidate.score_breakdown.get("distribution_compact_core_applied", 0.0)) == 0.0
             and candidate.departure_speed >= distribution_compact_release_min_departure
         ):
-            strong_release_extra_tail = distribution_compact_release_extra_tail
+            strong_release_extra_tail = distribution_strong_release_extra_tail
             desired_end = min(duration, candidate.end + strong_release_extra_tail)
             if desired_end > candidate.end:
                 candidate.end = desired_end
@@ -3169,6 +3358,192 @@ def extend_and_chain_clip_windows(items: list[Candidate], duration: float, clips
                     }
                 )
 
+        # V15.0.3: an accepted distribution with keeper control but no detected
+        # release must not end while the visible catch/control action is still
+        # resolving. Only extend already-short tails; established longer clips stay
+        # untouched.
+        if (
+            candidate.accepted
+            and candidate.category in {"distribution", "goalkeeper_distribution"}
+            and float(candidate.score_breakdown.get("controlled_release_detected", 0.0)) == 0.0
+            and float(candidate.score_breakdown.get("recovery_continuation_valid", 0.0)) > 0.0
+            and candidate.contact_frames >= 5
+        ):
+            action_end = max(candidate.action_end or candidate.trigger_time, candidate.trigger_time)
+            target_tail = distribution_unreleased_control_tail
+            if candidate.departure_speed <= distribution_unreleased_stationary_max_departure:
+                target_tail = distribution_unreleased_stationary_control_tail
+            current_tail = max(0.0, candidate.end - action_end)
+            if current_tail + 1e-6 < target_tail:
+                desired_end = min(duration, action_end + target_tail)
+                if desired_end > candidate.end:
+                    candidate.end = desired_end
+                    candidate.clip_boundary_reason = "distribution_unreleased_control_tail"
+                    candidate.score_breakdown.update({
+                        "distribution_unreleased_control_tail_applied": 1.0,
+                        "distribution_unreleased_control_tail_seconds": target_tail,
+                        "distribution_unreleased_stationary_tail_applied": 1.0 if target_tail > distribution_unreleased_control_tail else 0.0,
+                        "distribution_unreleased_control_tail_effective_end": candidate.end,
+                    })
+
+        # Strong merged catch/control can otherwise end immediately after the final
+        # observed possession frame. Keep a small minimum tail for that specific
+        # merged-action-core shape (V15.0.2 clip 26).
+        if (
+            candidate.accepted
+            and candidate.category == "catch_or_control"
+            and candidate.clip_boundary_reason == "merged_action_core"
+            and candidate.contact_frames >= 40
+        ):
+            action_end = max(candidate.action_end or candidate.trigger_time, candidate.trigger_time)
+            desired_end = min(duration, action_end + catch_control_merged_core_minimum_tail)
+            if desired_end > candidate.end:
+                candidate.end = desired_end
+                candidate.clip_boundary_reason = "merged_action_core_minimum_tail"
+                candidate.score_breakdown.update({
+                    "catch_control_merged_core_minimum_tail_applied": 1.0,
+                    "catch_control_merged_core_minimum_tail_seconds": catch_control_merged_core_minimum_tail,
+                    "catch_control_merged_core_minimum_tail_effective_end": candidate.end,
+                })
+
+        # Broad diagnostic recovery merges can contain several low-value windows plus
+        # one concrete keeper action. Focus them on the strongest original child
+        # instead of exporting the entire diagnostic envelope.
+        if (
+            candidate.accepted
+            and candidate.candidate_id.startswith("diagnostic-recovery-")
+            and candidate.category == "recovery_uncovered_activity"
+            and len(candidate.merged_from) >= 3
+            and candidate.contact_frames <= 12
+        ):
+            diagnostic_children = [
+                source_candidate_snapshots.get(child_id)
+                for child_id in candidate.merged_from
+                if child_id.startswith("diagnostic-recovery-")
+            ]
+            diagnostic_children = [child for child in diagnostic_children if child]
+            if diagnostic_children:
+                strongest = max(diagnostic_children, key=lambda child: float(child["event_score"]))
+                focused_start = max(candidate.start, float(strongest["action_start"]) - diagnostic_recovery_focus_pre)
+                focused_end = min(candidate.end, float(strongest["action_end"]) + diagnostic_recovery_focus_post)
+                reason = "diagnostic_recovery_strongest_child_window"
+            else:
+                focused_start = max(candidate.start, candidate.trigger_time - diagnostic_recovery_focus_pre)
+                focused_end = min(candidate.end, candidate.trigger_time + diagnostic_recovery_trigger_post)
+                reason = "diagnostic_recovery_trigger_window"
+            if focused_end > focused_start and (focused_start > candidate.start or focused_end < candidate.end):
+                candidate.start = focused_start
+                candidate.end = focused_end
+                candidate.clip_boundary_reason = reason
+                candidate.score_breakdown.update({
+                    "diagnostic_recovery_focus_applied": 1.0,
+                    "diagnostic_recovery_focus_fallback_trigger": 1.0 if not diagnostic_children else 0.0,
+                    "diagnostic_recovery_focus_pre_seconds": diagnostic_recovery_focus_pre,
+                    "diagnostic_recovery_focus_post_seconds": diagnostic_recovery_focus_post,
+                    "diagnostic_recovery_trigger_post_seconds": diagnostic_recovery_trigger_post,
+                })
+
+        # Diagnostic recovery promoted to keeper_clearance can accumulate an early
+        # clearance and a later, much stronger control. Focus the exported clip on
+        # the strongest accepted child action while retaining a small lead/tail.
+        if (
+            candidate.accepted
+            and candidate.candidate_id.startswith("diagnostic-recovery-")
+            and candidate.category == "keeper_clearance"
+            and len(candidate.merged_from) >= 3
+        ):
+            merged_children = [
+                source_candidate_snapshots.get(child_id)
+                for child_id in candidate.merged_from
+                if source_candidate_snapshots.get(child_id)
+            ]
+            if merged_children:
+                strongest = max(merged_children, key=lambda child: int(child["contact_frames"]))
+                focused_start = max(candidate.start, float(strongest["action_start"]) - diagnostic_clearance_focus_pre)
+                focused_end = min(candidate.end, float(strongest["action_end"]) + diagnostic_clearance_focus_post)
+                reason = "diagnostic_clearance_strongest_child_window"
+            else:
+                focused_start = max(candidate.start, candidate.trigger_time + diagnostic_clearance_trigger_start_offset)
+                action_end = max(candidate.action_end or candidate.trigger_time, candidate.trigger_time)
+                focused_end = min(candidate.end, action_end + diagnostic_clearance_focus_post)
+                reason = "diagnostic_clearance_trigger_action_window"
+            if focused_end > focused_start and (focused_start > candidate.start or focused_end < candidate.end):
+                candidate.start = focused_start
+                candidate.end = focused_end
+                candidate.clip_boundary_reason = reason
+                candidate.score_breakdown.update({
+                    "diagnostic_clearance_focus_applied": 1.0,
+                    "diagnostic_clearance_focus_fallback_trigger": 1.0 if not merged_children else 0.0,
+                    "diagnostic_clearance_focus_pre_seconds": diagnostic_clearance_focus_pre,
+                    "diagnostic_clearance_focus_post_seconds": diagnostic_clearance_focus_post,
+                    "diagnostic_clearance_trigger_start_offset_seconds": diagnostic_clearance_trigger_start_offset,
+                })
+
+        # V15.0.4: enforce final tails after earlier compaction rules.
+        if (
+            candidate.accepted
+            and candidate.category in {"distribution", "goalkeeper_distribution"}
+            and float(candidate.score_breakdown.get("distribution_unreleased_control_tail_applied", 0.0)) > 0.0
+            and candidate.departure_speed <= distribution_unreleased_stationary_max_departure
+        ):
+            action_end = max(candidate.action_end or candidate.trigger_time, candidate.trigger_time)
+            desired_end = min(duration, action_end + distribution_unreleased_stationary_control_tail)
+            if desired_end > candidate.end:
+                candidate.end = desired_end
+                candidate.clip_boundary_reason = "distribution_unreleased_stationary_control_tail"
+                candidate.score_breakdown["distribution_unreleased_stationary_tail_applied"] = 1.0
+                candidate.score_breakdown["distribution_unreleased_stationary_tail_effective_end"] = candidate.end
+
+        if (
+            candidate.accepted
+            and candidate.category in {"distribution", "goalkeeper_distribution"}
+            and float(candidate.score_breakdown.get("distribution_strong_release_tail_applied", 0.0)) > 0.0
+        ):
+            release_base_end = float(candidate.score_breakdown.get("controlled_release_effective_clip_end", candidate.action_end or candidate.trigger_time))
+            desired_end = min(duration, release_base_end + distribution_strong_release_extra_tail)
+            if desired_end > candidate.end:
+                candidate.end = desired_end
+                candidate.clip_boundary_reason = "distribution_strong_release_tail"
+                candidate.score_breakdown["distribution_strong_release_extra_tail_seconds"] = distribution_strong_release_extra_tail
+                candidate.score_breakdown["distribution_strong_release_tail_effective_end"] = candidate.end
+
+        if (
+            candidate.accepted
+            and candidate.category == "catch_or_control"
+            and float(candidate.score_breakdown.get("catch_control_merged_core_minimum_tail_applied", 0.0)) > 0.0
+        ):
+            action_end = max(candidate.action_end or candidate.trigger_time, candidate.trigger_time)
+            desired_end = min(duration, action_end + catch_control_merged_core_minimum_tail)
+            if desired_end > candidate.end:
+                candidate.end = desired_end
+                candidate.clip_boundary_reason = "merged_action_core_minimum_tail"
+                candidate.score_breakdown["catch_control_merged_core_minimum_tail_seconds"] = catch_control_merged_core_minimum_tail
+                candidate.score_breakdown["catch_control_merged_core_minimum_tail_effective_end"] = candidate.end
+
+        # V15.0.1: sustained-pressure recovery can be accepted from a broad
+        # diagnostic merge window. Once accepted, keep the active trailing
+        # phase instead of exporting the long quiet lead-in (V15 clip 26).
+        if (
+            candidate.accepted
+            and float(candidate.score_breakdown.get("recovery_sustained_pressure_rescue", 0.0)) > 0.0
+        ):
+            active_seconds = max(1.0, float(clips_cfg.get("recovery_pressure_active_window_seconds", 22.0)))
+            active_tail = max(0.0, float(clips_cfg.get("recovery_pressure_active_tail_seconds", 0.04)))
+            action_end = max(candidate.action_end or candidate.trigger_time, candidate.trigger_time)
+            active_end = min(candidate.end, action_end + active_tail)
+            active_start = max(candidate.start, active_end - active_seconds)
+            if active_start > candidate.start or active_end < candidate.end:
+                candidate.start = active_start
+                candidate.end = max(candidate.start, active_end)
+                candidate.clip_boundary_reason = "recovery_pressure_active_window"
+                candidate.score_breakdown.update({
+                    "recovery_pressure_active_window_applied": 1.0,
+                    "recovery_pressure_active_window_seconds": active_seconds,
+                    "recovery_pressure_active_tail_seconds": active_tail,
+                    "recovery_pressure_active_window_start": candidate.start,
+                    "recovery_pressure_active_window_end": candidate.end,
+                })
+
     return final_clips
 
 
@@ -3184,8 +3559,49 @@ def clamp_clip_windows_to_sources(items: list[Candidate], manifest, clips_cfg: d
         old_start, old_end = candidate.start, candidate.end
         candidate.start = max(candidate.start, source.global_start_seconds)
         candidate.end = min(candidate.end, source.global_end_seconds)
+
+        # V15.0.1: camera files in a virtual timeline may split in the middle
+        # of an accepted distribution. Preserve only the configured minimum
+        # visible tail across an exactly contiguous next source; do not enable
+        # generic cross-source clips.
+        if (
+            candidate.accepted
+            and candidate.category in {"distribution", "goalkeeper_distribution"}
+            and candidate.action_end is not None
+            and old_end > source.global_end_seconds
+        ):
+            source_index = manifest.files.index(source)
+            if source_index + 1 < len(manifest.files):
+                next_source = manifest.files[source_index + 1]
+                contiguous = abs(next_source.global_start_seconds - source.global_end_seconds) <= 0.05
+                minimum_tail = max(0.0, float(clips_cfg.get("distribution_minimum_tail_seconds", 2.5)))
+                if float(candidate.score_breakdown.get("distribution_unreleased_control_tail_applied", 0.0)) > 0.0:
+                    minimum_tail = max(
+                        minimum_tail,
+                        float(candidate.score_breakdown.get("distribution_unreleased_control_tail_seconds", clips_cfg.get("distribution_unreleased_control_tail_seconds", minimum_tail))),
+                    )
+                stationary_max_departure = max(0.0, float(clips_cfg.get("distribution_unreleased_stationary_max_departure_speed", 0.5)))
+                if (
+                    candidate.departure_speed <= stationary_max_departure
+                    and candidate.contact_frames >= 5
+                    and float(candidate.score_breakdown.get("recovery_continuation_valid", 0.0)) > 0.0
+                    and float(candidate.score_breakdown.get("controlled_release_detected", 0.0)) == 0.0
+                ):
+                    minimum_tail = max(
+                        minimum_tail,
+                        float(clips_cfg.get("distribution_unreleased_stationary_control_tail_seconds", minimum_tail)),
+                    )
+                    candidate.score_breakdown["distribution_cross_source_stationary_control_tail"] = 1.0
+                desired_end = min(old_end, candidate.action_end + minimum_tail)
+                if contiguous and desired_end > candidate.end:
+                    candidate.end = min(desired_end, next_source.global_end_seconds)
+                    candidate.clip_boundary_reason = "distribution_minimum_tail_across_source"
+                    candidate.score_breakdown["distribution_cross_source_tail_applied"] = 1.0
+                    candidate.score_breakdown["distribution_cross_source_tail_seconds"] = candidate.end - candidate.action_end
+
         if candidate.start != old_start or candidate.end != old_end:
-            candidate.clip_boundary_reason = "source_boundary_clamp"
+            if candidate.clip_boundary_reason != "distribution_minimum_tail_across_source":
+                candidate.clip_boundary_reason = "source_boundary_clamp"
     return items
 
 def choose_keeper_auto(persons: list[Box], width: int, height: int, roi: list[float]) -> Optional[Box]:
@@ -4257,6 +4673,20 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
         if verbose_console:
             print(f"Keeper tracking summary: Keeper #1 re-identified {reid_count}x, median confidence {bootstrap_result.get('median_tracking_confidence', 0.0):.2f}")
 
+    # V15: the bootstrap frames were already detected and persisted, but they did
+    # not yet have a logical keeper id.  Reattach the initially selected ByteTrack
+    # id so the existing recovery passes can inspect the beginning of the video.
+    if store is not None and bool(keeper_cfg.get("bootstrap_recovery_enabled", True)):
+        selected_track_id = bootstrap_result.get("selected_track_id")
+        bootstrap_elapsed = float(bootstrap_result.get("observation_elapsed_seconds", 0.0) or 0.0)
+        if selected_track_id is not None and bootstrap_elapsed > 0.0:
+            backfilled = store.backfill_keeper_track_before(
+                track_id=int(selected_track_id),
+                end_timestamp=min(bootstrap_elapsed, float(keeper_cfg.get("bootstrap_recovery_max_seconds", 20.0))),
+            )
+            bootstrap_result["bootstrap_recovery_backfilled_frames"] = backfilled
+            store.set_state("keeper_detection", bootstrap_result)
+
     for index, candidate in enumerate(candidates, 1):
         if not candidate.candidate_id:
             candidate.candidate_id = f"raw-{index:04d}"
@@ -4293,6 +4723,23 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
     if store is not None:
         store.set_state("merged_candidates", [c.as_dict() for c in merged])
     merged = extend_and_chain_clip_windows(merged, duration, clips)
+
+    # V15: accepted distributions need enough visible context after the observed
+    # action end.  Apply this last so later rebalancing/splitting cannot collapse
+    # the tail to a few frames (the V14 validation game exposed a 0.4 s tail).
+    minimum_distribution_tail = max(0.0, float(clips.get("distribution_minimum_tail_seconds", 2.5)))
+    for candidate in merged:
+        if candidate.accepted and candidate.category in {"distribution", "goalkeeper_distribution"}:
+            action_end = max(candidate.action_end or candidate.trigger_time, candidate.trigger_time)
+            desired_end = min(duration, action_end + minimum_distribution_tail)
+            max_dynamic = max(1.0, float(clips.get("max_dynamic_clip_seconds", 45.0)))
+            desired_end = min(desired_end, candidate.start + max_dynamic)
+            if desired_end > candidate.end:
+                candidate.score_breakdown["distribution_minimum_tail_original_end"] = candidate.end
+                candidate.end = desired_end
+                candidate.score_breakdown["distribution_minimum_tail_effective_end"] = candidate.end
+                candidate.score_breakdown["distribution_minimum_tail_applied"] = 1.0
+
     for candidate in merged:
         candidate.lifecycle_stage = "final"
         candidate.lifecycle_events.append({"stage": "clip_planning", "reason": candidate.clip_boundary_reason or "final_window_planned"})

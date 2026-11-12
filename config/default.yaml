@@ -21,6 +21,8 @@ keeper:
   # break and the goalkeeper is temporarily far away from the goal.
   automatic_initial_detection: true
   bootstrap_seconds: 15.0
+  bootstrap_recovery_enabled: true
+  bootstrap_recovery_max_seconds: 20.0
   bootstrap_max_seconds: 240.0
   bootstrap_recheck_seconds: 5.0
   bootstrap_min_observations: 4
@@ -128,6 +130,20 @@ clips:
   final_keeper_contact_tail_seconds: 5.0
   minimum_clip_seconds: 6.0
   max_dynamic_clip_seconds: 45.0
+  distribution_minimum_tail_seconds: 2.5
+  distribution_unreleased_control_tail_seconds: 6.5
+  distribution_unreleased_stationary_control_tail_seconds: 8.5
+  distribution_unreleased_stationary_max_departure_speed: 0.5
+  distribution_compact_release_extra_tail_seconds: 4.5
+  distribution_strong_release_extra_tail_seconds: 6.5
+  recovery_pressure_active_window_seconds: 22.0
+  recovery_pressure_active_tail_seconds: 0.04
+  diagnostic_recovery_focus_pre_seconds: 2.0
+  diagnostic_recovery_focus_post_seconds: 4.0
+  diagnostic_recovery_trigger_post_seconds: 6.0
+  diagnostic_clearance_focus_pre_seconds: 1.0
+  diagnostic_clearance_focus_post_seconds: 2.0
+  diagnostic_clearance_trigger_start_offset_seconds: 0.5
   controlled_release_enabled: true
   controlled_release_search_seconds: 12.0
   controlled_release_safety_tail_seconds: 4.0
@@ -170,6 +186,7 @@ clips:
   catch_control_isolated_rebalance_min_pre_roll_seconds: 8.0
   catch_control_isolated_rebalance_max_post_roll_seconds: 5.0
   catch_control_merged_phase_max_seconds: 18.0
+  catch_control_merged_core_minimum_tail_seconds: 4.5
   # Split a catch/control and a clearly separated later distribution into two
   # highlights. This is opt-in in code so old callers without these settings
   # retain the established phase-merge behaviour.
@@ -187,6 +204,9 @@ clips:
   clearance_isolated_short_action_max_seconds: 1.5
   clearance_isolated_safety_tail_seconds: 3.6
   clearance_continuation_search_seconds: 12.0
+  restart_control_rescue_action_tail_seconds: 4.0
+  restart_control_rescue_long_possession_min_seconds: 5.0
+  restart_control_rescue_long_contact_min_frames: 20
   distribution_restart_rescue_extra_tail_seconds: 1.0
   distribution_long_phase_departure_speed_floor: 3.0
   distribution_long_phase_core_seconds: 11.0
@@ -214,6 +234,30 @@ clips:
     central_field_y_min: 0.36
     central_field_y_max: 0.64
     outside_box_restart_min_seconds: 2.5
+    # V15 validation guards/rescues. Keep these conservative: they are designed
+    # to separate strong keeper evidence from optimistic recovery geometry.
+    distribution_control_min_contact_frames: 5
+    distribution_control_min_ball_confidence: 0.40
+    distribution_control_min_identity_confidence: 0.70
+    distribution_control_min_keeper_motion: 0.15
+    distribution_control_static_min_contact_frames: 8
+    distribution_control_static_min_ball_confidence: 0.65
+    recovery_keeper_dynamics_min_motion: 0.75
+    recovery_keeper_dynamics_min_ball_confidence: 0.30
+    recovery_keeper_dynamics_min_identity_confidence: 0.60
+    recovery_keeper_dynamics_min_contact_frames: 2
+    recovery_keeper_dynamics_min_possession_seconds: 0.20
+    recovery_keeper_dynamics_max_distance: 0.30
+    recovery_pressure_min_contact_frames: 10
+    recovery_pressure_min_ball_confidence: 0.50
+    recovery_pressure_min_identity_confidence: 0.70
+    recovery_pressure_min_event_score: 0.60
+    bootstrap_recovery_max_seconds: 20.0
+    bootstrap_recovery_min_contact_frames: 2
+    bootstrap_recovery_min_ball_confidence: 0.40
+    bootstrap_recovery_min_identity_confidence: 0.70
+    bootstrap_recovery_min_event_score: 0.55
+    bootstrap_recovery_min_pass_keeper_motion: 0.30
   max_candidates: 0
   mode: accurate
   encoder: auto
