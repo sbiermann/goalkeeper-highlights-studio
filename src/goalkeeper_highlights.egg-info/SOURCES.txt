@@ -67,5 +67,10 @@ tests/test_v15_0_1_validation.py
 tests/test_v15_0_3_stabilization.py
 tests/test_v15_0_4_stabilization.py
 tests/test_v15_validation.py
+tests/test_v16_0_2_identity_trace.py
+tests/test_v16_0_3_guardrails.py
+tests/test_v16_0_4_reference.py
+tests/test_v16_0_5_targeted.py
+tests/test_v16_keeper_identity.py
 tests/test_video.py
 tests/test_virtual_timeline.py

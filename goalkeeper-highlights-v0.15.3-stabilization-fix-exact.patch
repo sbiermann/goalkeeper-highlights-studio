@@ -1,0 +1,1557 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 3792757f936806a9eed7839e98fe7498dee48158..4069ab58e5fdd83e3316c009174fa972c8fe8ef6 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,3 +1,12 @@
++## 0.15.3 (V15.0.3)
++
++- Stabilizes clip boundaries from the V15.0.2 validation run without changing the established accepted/rejected decisions outside the targeted recovery false positive.
++- Keeps unreleased keeper-control distributions visible longer and preserves that tail across contiguous camera files.
++- Extends strong controlled-release and merged catch/control tails where the visible keeper action was still being cut short.
++- Prevents restart-control compaction from ending before a long observed keeper action, including stoppages before a goal kick.
++- Focuses broad diagnostic recovery/clearance merges on the strongest concrete child action instead of exporting the full diagnostic envelope.
++- Tightens keeper-dynamics-only recovery rescue so motion requires corroborating contact, possession, or close ball proximity.
++
+ ## 0.15.2 (V15.0.2)
+ 
+ - Fix: Der spezifische `recovery_sustained_pressure_rescue`-Marker bleibt bei der finalen Interaktionsvalidierung gemergter Recovery-Kandidaten erhalten.
+diff --git a/README.md b/README.md
+index e0b7964cb4622a55fbb360fd070cf96f2f2ad8e3..d8d41ed7b20ff86d422245b9a28ac749e47ee487 100644
+--- a/README.md
++++ b/README.md
+@@ -1,6 +1,6 @@
+ # Goalkeeper Highlights Studio
+ 
+-**Version 0.15.2 (V15.0.2)**
++**Version 0.15.3 (V15.0.3)**
+ 
+ Lokale CLI-Anwendung zur automatischen Erkennung und Erstellung von Torwart-Highlights aus Fußballvideos. Die Pipeline kombiniert YOLO11 (Ultralytics), ByteTrack, eine zeitbasierte Ereignislogik, SQLite, FFmpeg und optional Qwen-Vision-Modelle.
+ 
+@@ -15,7 +15,11 @@ Lokale CLI-Anwendung zur automatischen Erkennung und Erstellung von Torwart-High
+ - **Recovery-Pass**: Zusätzlicher Durchlauf zur Erkennung möglicherweise übersehener Aktionen.
+ - **Clip-Erstellung**: Automatischer Schnitt und Zusammenbau der Highlights mit FFmpeg.
+ - **Umfangreiche Berichte**: HTML-Reports mit eingebetteten Videos (HTML5-Player), SQLite-Datenbank und JSON/CSV-Exporte.
+-- **Diagnose**: Automatisches Debug-Paket (`goalkeeper_highlights_debug_v0.15.0.zip`) für detaillierte Fehleranalysen ohne Videodateien.
++- **Diagnose**: Automatisches Debug-Paket (`goalkeeper_highlights_debug_v0.15.3.zip`) für detaillierte Fehleranalysen ohne Videodateien.
++
++## V15.0.3: Stabilisierung der Aktionsgrenzen
++
++V15.0.3 stabilisiert die im vollständigen V15.0.2-Sichtungslauf auffälligen Clipgrenzen: unreleased Keeper-Control-Distributionen bleiben bis zum sichtbaren Ende der Aktion erhalten, Strong-Release- und Merge-Tails werden gezielt verlängert, lange Restart-Control-Aktionen werden nicht mehr vor ihrem beobachteten Aktionsende gekappt und breite Diagnostic-Recovery-Merges auf den stärksten konkreten Child-Event fokussiert. Zusätzlich benötigt der reine Keeper-Dynamics-Recovery-Rescue nun bestätigende Kontakt-, Ballbesitz- oder Distanz-Evidenz, um Motion-only False Positives zu verhindern.
+ 
+ ## V15.0.2: Recovery-Trim-Fix
+ 
+@@ -188,7 +192,7 @@ Die Ergebnisse werden im Ordner `<video>_goalkeeper_highlights/` gespeichert:
+ ## Debug-Paket
+ 
+ Nach jedem erfolgreichen Lauf wird automatisch ein Debug-Paket erstellt:
+-`goalkeeper_highlights_debug_v0.15.0.zip`
++`goalkeeper_highlights_debug_v0.15.3.zip`
+ 
+ Dieses Paket enthält **keine Videodateien**, sondern wichtige Diagnosedaten:
+ - `candidate_pipeline_trace.json`: Komplette Historie aller Kandidaten.
+diff --git a/ROADMAP.md b/ROADMAP.md
+index 35a2656908f8aaf901d652bba2e93acda5378d9e..52cc3408c79b1869237a205bf268ce6b4ee1f041 100644
+--- a/ROADMAP.md
++++ b/ROADMAP.md
+@@ -1,4 +1,4 @@
+-Current release: 0.15.2 (V15.0.2). Separator cards in the combined highlight video are completed; the validated 0.13 detection/analysis baseline remains unchanged. Next quality focus remains clips 21+ and validation on additional videos.
++Current release: 0.15.3 (V15.0.3). Separator cards in the combined highlight video are completed; the validated 0.13 detection/analysis baseline remains unchanged. Next quality focus remains clips 21+ and validation on additional videos.
+ 
+ # Roadmap
+ 
+diff --git a/config/default.yaml b/config/default.yaml
+index 5f3c4964049f0237fab24b03e00adcf9730a669f..4aab5f1fc4cb9245cc973b05ec97684e903720d9 100644
+--- a/config/default.yaml
++++ b/config/default.yaml
+@@ -131,8 +131,14 @@ clips:
+   minimum_clip_seconds: 6.0
+   max_dynamic_clip_seconds: 45.0
+   distribution_minimum_tail_seconds: 2.5
++  distribution_unreleased_control_tail_seconds: 6.5
++  distribution_compact_release_extra_tail_seconds: 4.5
+   recovery_pressure_active_window_seconds: 22.0
+   recovery_pressure_active_tail_seconds: 0.04
++  diagnostic_recovery_focus_pre_seconds: 2.0
++  diagnostic_recovery_focus_post_seconds: 4.0
++  diagnostic_clearance_focus_pre_seconds: 1.0
++  diagnostic_clearance_focus_post_seconds: 2.0
+   controlled_release_enabled: true
+   controlled_release_search_seconds: 12.0
+   controlled_release_safety_tail_seconds: 4.0
+@@ -175,6 +181,7 @@ clips:
+   catch_control_isolated_rebalance_min_pre_roll_seconds: 8.0
+   catch_control_isolated_rebalance_max_post_roll_seconds: 5.0
+   catch_control_merged_phase_max_seconds: 18.0
++  catch_control_merged_core_minimum_tail_seconds: 2.5
+   # Split a catch/control and a clearly separated later distribution into two
+   # highlights. This is opt-in in code so old callers without these settings
+   # retain the established phase-merge behaviour.
+@@ -192,6 +199,9 @@ clips:
+   clearance_isolated_short_action_max_seconds: 1.5
+   clearance_isolated_safety_tail_seconds: 3.6
+   clearance_continuation_search_seconds: 12.0
++  restart_control_rescue_action_tail_seconds: 4.0
++  restart_control_rescue_long_possession_min_seconds: 5.0
++  restart_control_rescue_long_contact_min_frames: 20
+   distribution_restart_rescue_extra_tail_seconds: 1.0
+   distribution_long_phase_departure_speed_floor: 3.0
+   distribution_long_phase_core_seconds: 11.0
+@@ -230,6 +240,9 @@ clips:
+     recovery_keeper_dynamics_min_motion: 0.75
+     recovery_keeper_dynamics_min_ball_confidence: 0.30
+     recovery_keeper_dynamics_min_identity_confidence: 0.60
++    recovery_keeper_dynamics_min_contact_frames: 2
++    recovery_keeper_dynamics_min_possession_seconds: 0.20
++    recovery_keeper_dynamics_max_distance: 0.30
+     recovery_pressure_min_contact_frames: 10
+     recovery_pressure_min_ball_confidence: 0.50
+     recovery_pressure_min_identity_confidence: 0.70
+diff --git a/pyproject.toml b/pyproject.toml
+index 1730cf8ad9760db65500f3a250cbf1247d8c9022..62c90e7abad9fba6b02c042913c512c83330aea9 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
+ 
+ [project]
+ name = "goalkeeper-highlights"
+-version = "0.15.2"
++version = "0.15.3"
+ description = "Open-source goalkeeper video analysis with YOLO, ByteTrack, Qwen and FFmpeg"
+ readme = "README.md"
+ requires-python = ">=3.11,<3.13"
+diff --git a/src/goalkeeper_highlights/__init__.py b/src/goalkeeper_highlights/__init__.py
+index 153dc02f05ee11c1b87187ce5ccfd29ad5ce6531..0082b55ed13dd1e2a0da78864b3455833de0757d 100644
+--- a/src/goalkeeper_highlights/__init__.py
++++ b/src/goalkeeper_highlights/__init__.py
+@@ -1,3 +1,3 @@
+ import os
+ os.environ["OPENCV_FFMPEG_READ_ATTEMPTS"] = os.environ.get("GOALKEEPER_OPENCV_READ_ATTEMPTS", "65536")
+-__version__ = "0.15.2"
++__version__ = "0.15.3"
+diff --git a/src/goalkeeper_highlights/__pycache__/__init__.cpython-313.pyc b/src/goalkeeper_highlights/__pycache__/__init__.cpython-313.pyc
+index 91367bf5f5e70d26b8773ee370ee724d16604e1c..664bbf0fec13cba7511cdd36838f3ed1ee54d711 100644
+GIT binary patch
+delta 51
+zcmbQv+{euOnU|M~0SH#>ugU6~$a|U5c;Z7%5lj8tyb}GC#F9k)GDB12)QZI9lF90f
+F1ptj&5F7vi
+
+delta 60
+zcmeBUp3cnsnU|M~0SHb@t;y<`$a|U5XyQXnSttG6yb}GC#F9k)GDA}Xqw@TsZ2jcY
+OqN3Ei6648oj0FHQb`x&^
+
+diff --git a/src/goalkeeper_highlights/__pycache__/benchmark.cpython-313.pyc b/src/goalkeeper_highlights/__pycache__/benchmark.cpython-313.pyc
+index 24e5989bf08f8a5214a95ae65eaa099c7214b37f..d9778dfb91bbec0c7e06c222fcef584227bee3ae 100644
+GIT binary patch
+delta 48
+zcmbQbim_)EBll-sUM>b8n61BNBlk`w5i9-Nyb}GC#F9k)GDB12)QZI9lFbj9Oo9Mv
+CG!Kga
+
+delta 57
+zcmeBK#W-~pBll-sUM>b8VEWX!k$WeTth0V@UWtB6Vo9QYnW3qHQF(q*wtjMHQBi7M
+LiSgzeOeR491IrTC
+
+diff --git a/src/goalkeeper_highlights/__pycache__/classification.cpython-313.pyc b/src/goalkeeper_highlights/__pycache__/classification.cpython-313.pyc
+index 628ed531f70a40c3ebf0850d245b63562f29ed93..d5b210aaa4d2f4527edda25bba46d760e37e47ef 100644
+GIT binary patch
+delta 48
+zcmZpe!}xtRBll-sUM>b8n61BNBX=yTh`oMpUWtB6Vo9QYnW3q1YDHpl$>vtpY7YQu
+C$PZKi
+
+delta 57
+zcmex9o3UXIBll-sUM>b8(0G)&kvo=E)<ZuxuS7p3u_RHy%+S=ps64+YTR*w9s3<kB
+L#CUTJYqbXe1Jx3o
+
+diff --git a/src/goalkeeper_highlights/__pycache__/cli.cpython-313.pyc b/src/goalkeeper_highlights/__pycache__/cli.cpython-313.pyc
+index 756132da881796a2c1446b68858e6704f4a4a123..e578a0a99d46ceb6f1735ecdbca905725d738385 100644
+GIT binary patch
+delta 48
+zcmX@GjdA-nM()qNyj%=GFk64kM(#Ei5flB~yb}GC#F9k)GDB12)QZI9lFjQ_CWQe2
+DcpVS(
+
+delta 57
+zcmdnKjq$)XM()qNyj%=GP;qJ1M(#EiSzG<wyb}GC#F9k)GDA}Xqw@TsZ2jcYqN3Ei
+M664KFStf-604PTjyZ`_I
+
+diff --git a/src/goalkeeper_highlights/__pycache__/config.cpython-313.pyc b/src/goalkeeper_highlights/__pycache__/config.cpython-313.pyc
+index 65c24bd6f20c83d77cb120abf849a97cd885851d..3a9593ef72dcfa77a377a5c61856c4e2b2dcc847 100644
+GIT binary patch
+delta 46
+zcmZ3-yOfvvGcPX}0}#yCU$c?hgGt0(KR2&LKP9mwQNPU4)Ht;wF}Y-O0h1jI04h=q
+ASO5S3
+
+delta 55
+zcmZ3=yN;LpGcPX}0}yCD%G}89!6fUTpPN^rpORRTs9$DiYG72JUzDw%Tv}9=npa}H
+JIi1Ol1pu~T5TF16
+
+diff --git a/src/goalkeeper_highlights/__pycache__/decoder.cpython-313.pyc b/src/goalkeeper_highlights/__pycache__/decoder.cpython-313.pyc
+index 76dce080d56ec7ecf82dc530c73be1a6d20912b7..928fab1b7014c8d2874fe1a6b24f2db790133e82 100644
+GIT binary patch
+delta 48
+zcmbQXjInnaBll-sUM>b8n61BNBlj<65exm?yb}GC#F9k)GDB12)QZI9lFdpiU;F@W
+Cun)ul
+
+delta 57
+zcmeBO#yD*mBll-sUM>b8&`Yo1$o-31)=@t<uS7p3u_RHy%+S=ps64+YTR*w9s3<kB
+L#CWqL%NIWY`sWg@
+
+diff --git a/src/goalkeeper_highlights/__pycache__/detection.cpython-313.pyc b/src/goalkeeper_highlights/__pycache__/detection.cpython-313.pyc
+index 24219ceaf2115a9e0dbca729c60bc7e8787edfed..89e7f4272411fe8018f6fde4c9e1941e635a3a40 100644
+GIT binary patch
+delta 32116
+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
+
+delta 28332
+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
+Qnl7!Oq?~PjUby4`0Fh*smH+?%
+
+diff --git a/src/goalkeeper_highlights/__pycache__/event_engine.cpython-313.pyc b/src/goalkeeper_highlights/__pycache__/event_engine.cpython-313.pyc
+index a313179098597d914f37728a465ecfa42545d020..d451ad2a3762870931f8743c2c15183ecbacbd93 100644
+GIT binary patch
+delta 48
+zcmeyno$<?dM()qNyj%=GFk64kMs8VV5nKJ-yb}GC#F9k)GDB12)QZI9lFhEnJ0bvr
+Ck`K%P
+
+delta 57
+zcmeyeo$>E>M()qNyj%=Gpz$bkBeyKGtebvrUWtB6Vo9QYnW3qHQF(q*wtjMHQBi7M
+LiScF|<{c3L9`_Rz
+
+diff --git a/src/goalkeeper_highlights/__pycache__/keeper_bootstrap.cpython-313.pyc b/src/goalkeeper_highlights/__pycache__/keeper_bootstrap.cpython-313.pyc
+index 6cd8ee3ddefffbb4480d7918f859efbf14d82ae4..f985d25fade41a90e76dc40b8579c70b0219c846 100644
+GIT binary patch
+delta 47
+zcmdmUmvQr5M()qNyj%=GFk64kM(!zWB98jGc_sQOi6x2pWrn84sTGOIC5!j4WdHzn
+C_Yc+p
+
+delta 56
+zcmdmdmvPTsM()qNyj%=Gu;N(eM(!zWvR?YRc_sQOi6x2pWrn5(M&<cM+4{+)MMbH3
+LCB}<4vt<APBD@oV
+
+diff --git a/src/goalkeeper_highlights/__pycache__/models.cpython-313.pyc b/src/goalkeeper_highlights/__pycache__/models.cpython-313.pyc
+index 6390c8d04a4d876d032520e91bc2106f36b05061..a2c9b272ec54d10e4774237d3941a29b1d2dc7b5 100644
+GIT binary patch
+delta 46
+zcmeyS_g0VlGcPX}0}#yCU$c?>36qGqer{fgeoA6VqJEj7sc~vWVsgo59_B0&0AA$|
+Ap8x;=
+
+delta 55
+zcmaE>_f3!cGcPX}0}#y1@7c)xgh|#xKR2&LKP9mwQNPU4)WE1bzbIQjxwNP#HLt{Y
+JGc$9R2mt;&5)A+V
+
+diff --git a/src/goalkeeper_highlights/__pycache__/pipeline.cpython-313.pyc b/src/goalkeeper_highlights/__pycache__/pipeline.cpython-313.pyc
+index f145d450d78c69eb6d6c8b9436feb348fd3b311e..3fe6e890a083ca44c98b1a2c18a665be294a6230 100644
+GIT binary patch
+delta 48
+zcmcaPiSfcDM()qNyj%=GFk64kM(zY95lj8tyb}GC#F9k)GDB12)QZI9lFc1T7u5iB
+C^$+0y
+
+delta 57
+zcmcaGiSgznM()qNyj%=GP;qJ1M(zY9SttG6yb}GC#F9k)GDA}Xqw@TsZ2jcYqN3Ei
+L664MFN*C1tBR&(V
+
+diff --git a/src/goalkeeper_highlights/__pycache__/profiling.cpython-313.pyc b/src/goalkeeper_highlights/__pycache__/profiling.cpython-313.pyc
+index d4a5a026501a3f0acf8f5abca8ca125dc65eda1c..794f6232dfff82ac4768dfb0b143750ae8ce7039 100644
+GIT binary patch
+delta 48
+zcmcb(mGQ(@M()qNyj%=GFk64kMs6z>5i9-Nyb}GC#F9k)GDB12)QZI9lFdmh`C$Nb
+CzYksj
+
+delta 57
+zcmX@HmGR<MM()qNyj%=GFs-<LBexZcth0V@UWtB6Vo9QYnW3qHQF(q*wtjMHQBi7M
+LiSg!0mi#aP5|9$R
+
+diff --git a/src/goalkeeper_highlights/__pycache__/reporting.cpython-313.pyc b/src/goalkeeper_highlights/__pycache__/reporting.cpython-313.pyc
+index 6ad630e0939ecf5f611515ff4f9ff4006039f668..502c9ad8546425ec668c2b8bea692f1c00f2e32a 100644
+GIT binary patch
+delta 48
+zcmca{obmi|M()qNyj%=GFk64kM(!>~5i9-Nyb}GC#F9k)GDB12)QZI9lFgeK)sg^)
+C&=2hZ
+
+delta 57
+zcmX?qobkqSM()qNyj%=G&~c__BX<|0th0V@UWtB6Vo9QYnW3qHQF(q*wtjMHQBi7M
+LiSg!@jA}^$G?f#Q
+
+diff --git a/src/goalkeeper_highlights/__pycache__/sources.cpython-313.pyc b/src/goalkeeper_highlights/__pycache__/sources.cpython-313.pyc
+index 5d728cc93d29bb80e4b4164a219eac84118f2513..7706526f2341415ceedbf368c4a0a3a8731e0f78 100644
+GIT binary patch
+delta 46
+zcmaFm_|TF2GcPX}0}#yCU$c?>5vz!Wer{fgeoA6VqJEj7sc~vWVsgo5F180!0AgAX
+AEC2ui
+
+delta 55
+zcmaFp_{x#{GcPX}0}$*vmbsDp5v#1Der{fgeoA6VqJEj7sew^>eo?l5a%oXfYF>%)
+JW=6ILQUDLK66^o~
+
+diff --git a/src/goalkeeper_highlights/__pycache__/store.cpython-313.pyc b/src/goalkeeper_highlights/__pycache__/store.cpython-313.pyc
+index ada47e39f8b3282f5fa0b8bedaa81ab6c605c50c..ec6d4085892f4d40215f517152e8d79f1c6be6bc 100644
+GIT binary patch
+delta 45
+zcmZoE{awQKnU|M~0SIR6Z{%9VEMlggn^&Trl30?cUuI}(oLZ5XT(bEh^JX&uNf8ea
+
+delta 54
+zcmexe(o)LxnU|M~0SKO`Y~)(SENicyn^&Trl30?cUuI}(U{s!8l&zm!T2z#pS7N;R
+I1oLJy0OsiunE(I)
+
+diff --git a/src/goalkeeper_highlights/__pycache__/video.cpython-313.pyc b/src/goalkeeper_highlights/__pycache__/video.cpython-313.pyc
+index 9ae96f8dc401678f0011a2f34866b90177f80051..570e58cc034b71a3ad07b93ebff00e7a4887698b 100644
+GIT binary patch
+delta 48
+zcmZ2{nQ_)-M()qNyj%=GFk64kM(zYA5i|YVyb}GC#F9k)GDB12)QZI9lFc1V(&+$l
+CJP$tr
+
+delta 57
+zcmbPrnQ`%DM()qNyj%=Gu<Y)tjob-LviAD9c_sQOi6x2pWrn5(M&<cM+4{+)MMbH3
+LCB~cUnWWPJDqj;p
+
+diff --git a/src/goalkeeper_highlights/default.yaml b/src/goalkeeper_highlights/default.yaml
+index 5f3c4964049f0237fab24b03e00adcf9730a669f..4aab5f1fc4cb9245cc973b05ec97684e903720d9 100644
+--- a/src/goalkeeper_highlights/default.yaml
++++ b/src/goalkeeper_highlights/default.yaml
+@@ -131,8 +131,14 @@ clips:
+   minimum_clip_seconds: 6.0
+   max_dynamic_clip_seconds: 45.0
+   distribution_minimum_tail_seconds: 2.5
++  distribution_unreleased_control_tail_seconds: 6.5
++  distribution_compact_release_extra_tail_seconds: 4.5
+   recovery_pressure_active_window_seconds: 22.0
+   recovery_pressure_active_tail_seconds: 0.04
++  diagnostic_recovery_focus_pre_seconds: 2.0
++  diagnostic_recovery_focus_post_seconds: 4.0
++  diagnostic_clearance_focus_pre_seconds: 1.0
++  diagnostic_clearance_focus_post_seconds: 2.0
+   controlled_release_enabled: true
+   controlled_release_search_seconds: 12.0
+   controlled_release_safety_tail_seconds: 4.0
+@@ -175,6 +181,7 @@ clips:
+   catch_control_isolated_rebalance_min_pre_roll_seconds: 8.0
+   catch_control_isolated_rebalance_max_post_roll_seconds: 5.0
+   catch_control_merged_phase_max_seconds: 18.0
++  catch_control_merged_core_minimum_tail_seconds: 2.5
+   # Split a catch/control and a clearly separated later distribution into two
+   # highlights. This is opt-in in code so old callers without these settings
+   # retain the established phase-merge behaviour.
+@@ -192,6 +199,9 @@ clips:
+   clearance_isolated_short_action_max_seconds: 1.5
+   clearance_isolated_safety_tail_seconds: 3.6
+   clearance_continuation_search_seconds: 12.0
++  restart_control_rescue_action_tail_seconds: 4.0
++  restart_control_rescue_long_possession_min_seconds: 5.0
++  restart_control_rescue_long_contact_min_frames: 20
+   distribution_restart_rescue_extra_tail_seconds: 1.0
+   distribution_long_phase_departure_speed_floor: 3.0
+   distribution_long_phase_core_seconds: 11.0
+@@ -230,6 +240,9 @@ clips:
+     recovery_keeper_dynamics_min_motion: 0.75
+     recovery_keeper_dynamics_min_ball_confidence: 0.30
+     recovery_keeper_dynamics_min_identity_confidence: 0.60
++    recovery_keeper_dynamics_min_contact_frames: 2
++    recovery_keeper_dynamics_min_possession_seconds: 0.20
++    recovery_keeper_dynamics_max_distance: 0.30
+     recovery_pressure_min_contact_frames: 10
+     recovery_pressure_min_ball_confidence: 0.50
+     recovery_pressure_min_identity_confidence: 0.70
+diff --git a/src/goalkeeper_highlights/detection.py b/src/goalkeeper_highlights/detection.py
+index f7d7ecc1d5370730daf817bd64c9f64e556b3e41..26d3fd82019629aea6064adaac9ac78c3217549d 100644
+--- a/src/goalkeeper_highlights/detection.py
++++ b/src/goalkeeper_highlights/detection.py
+@@ -810,11 +810,17 @@ def _has_real_keeper_interaction(candidate: Candidate, clips_cfg: dict[str, Any]
+             )
+         )
+     )
++    recovery_dynamics_corroborated = (
++        candidate.contact_frames >= int(validation.get("recovery_keeper_dynamics_min_contact_frames", 2))
++        or candidate.possession_duration >= float(validation.get("recovery_keeper_dynamics_min_possession_seconds", 0.20))
++        or candidate.min_normalized_distance <= float(validation.get("recovery_keeper_dynamics_max_distance", 0.30))
++    )
+     strong_recovery_keeper_dynamics = (
+         candidate.recovery_candidate
+         and candidate.keeper_motion >= float(validation.get("recovery_keeper_dynamics_min_motion", 0.75))
+         and candidate.ball_confidence >= float(validation.get("recovery_keeper_dynamics_min_ball_confidence", 0.30))
+         and candidate.identity_confidence >= float(validation.get("recovery_keeper_dynamics_min_identity_confidence", 0.60))
++        and recovery_dynamics_corroborated
+     )
+     sustained_recovery_pressure = (
+         candidate.recovery_candidate
+@@ -1664,6 +1670,21 @@ def extend_and_chain_clip_windows(items: list[Candidate], duration: float, clips
+                 legacy.append(candidate)
+         return legacy
+ 
++    # Preserve the pre-merge action evidence so late clip-boundary stabilization can
++    # focus broad diagnostic merges on the strongest concrete child action.
++    source_candidate_snapshots = {
++        candidate.candidate_id: {
++            "accepted": candidate.accepted,
++            "category": candidate.category,
++            "action_start": candidate.action_start,
++            "action_end": candidate.action_end,
++            "contact_frames": candidate.contact_frames,
++            "event_score": candidate.event_score,
++        }
++        for candidate in items
++        if candidate.candidate_id
++    }
++
+     default_before = max(0.0, float(clips_cfg.get("seconds_before", 5.0)))
+     default_after = max(0.0, float(clips_cfg.get("seconds_after", 4.0)))
+     category_before = clips_cfg.get("category_pre_roll_seconds", {}) or {}
+@@ -2553,6 +2574,42 @@ def extend_and_chain_clip_windows(items: list[Candidate], duration: float, clips
+     merged_moderate_post_roll = max(0.0, float(clips_cfg.get("catch_control_merged_moderate_post_roll_seconds", 6.0)))
+     diagnostic_save_trailing_core = max(6.0, float(clips_cfg.get("diagnostic_save_trailing_core_seconds", 10.0)))
+     distribution_compact_release_extra_tail = max(0.0, float(clips_cfg.get("distribution_compact_release_extra_tail_seconds", 2.0)))
++    distribution_unreleased_control_tail = max(
++        0.0,
++        float(clips_cfg.get("distribution_unreleased_control_tail_seconds", 0.0)),
++    )
++    restart_control_rescue_action_tail = max(
++        0.0,
++        float(clips_cfg.get("restart_control_rescue_action_tail_seconds", 0.0)),
++    )
++    restart_control_rescue_long_possession_min = max(
++        0.0,
++        float(clips_cfg.get("restart_control_rescue_long_possession_min_seconds", 999999.0)),
++    )
++    restart_control_rescue_long_contact_min = max(
++        1,
++        int(clips_cfg.get("restart_control_rescue_long_contact_min_frames", 999999)),
++    )
++    catch_control_merged_core_minimum_tail = max(
++        0.0,
++        float(clips_cfg.get("catch_control_merged_core_minimum_tail_seconds", 0.0)),
++    )
++    diagnostic_recovery_focus_pre = max(
++        0.0,
++        float(clips_cfg.get("diagnostic_recovery_focus_pre_seconds", 0.0)),
++    )
++    diagnostic_recovery_focus_post = max(
++        0.0,
++        float(clips_cfg.get("diagnostic_recovery_focus_post_seconds", 0.0)),
++    )
++    diagnostic_clearance_focus_pre = max(
++        0.0,
++        float(clips_cfg.get("diagnostic_clearance_focus_pre_seconds", 0.0)),
++    )
++    diagnostic_clearance_focus_post = max(
++        0.0,
++        float(clips_cfg.get("diagnostic_clearance_focus_post_seconds", 0.0)),
++    )
+     restart_recovery_compact_core_seconds = max(6.0, float(clips_cfg.get("distribution_restart_recovery_compact_core_seconds", 10.0)))
+     restart_recovery_compact_min_action_seconds = max(6.0, float(clips_cfg.get("distribution_restart_recovery_compact_min_action_seconds", 12.0)))
+     restart_recovery_compact_max_departure = max(0.0, float(clips_cfg.get("distribution_restart_recovery_compact_max_departure_speed", 10.0)))
+@@ -2858,7 +2915,18 @@ def extend_and_chain_clip_windows(items: list[Candidate], duration: float, clips
+             original_start = float(candidate.score_breakdown.get("restart_control_rescue_original_start", candidate.start))
+             original_end = float(candidate.score_breakdown.get("restart_control_rescue_original_end", candidate.end))
+             candidate.start = max(0.0, original_start)
+-            candidate.end = min(duration, original_end, candidate.start + restart_control_rescue_max_clip_seconds)
++            compact_end = candidate.start + restart_control_rescue_max_clip_seconds
++            # A long, confirmed control can contain a legitimate stoppage (for example
++            # a substitution before a goal kick). Never compact such a clip before the
++            # observed keeper action actually ends.
++            if (
++                candidate.possession_duration >= restart_control_rescue_long_possession_min
++                and candidate.contact_frames >= restart_control_rescue_long_contact_min
++            ):
++                action_end = max(candidate.action_end or candidate.trigger_time, candidate.trigger_time)
++                compact_end = max(compact_end, action_end + restart_control_rescue_action_tail)
++                candidate.score_breakdown["restart_control_rescue_action_end_preserved"] = 1.0
++            candidate.end = min(duration, original_end, compact_end)
+             candidate.clip_boundary_reason = "restart_control_rescue_compact_window"
+             candidate.score_breakdown.update(
+                 {
+@@ -3270,6 +3338,108 @@ def extend_and_chain_clip_windows(items: list[Candidate], duration: float, clips
+                     }
+                 )
+ 
++        # V15.0.3: an accepted distribution with keeper control but no detected
++        # release must not end while the visible catch/control action is still
++        # resolving. Only extend already-short tails; established longer clips stay
++        # untouched.
++        if (
++            candidate.accepted
++            and candidate.category in {"distribution", "goalkeeper_distribution"}
++            and float(candidate.score_breakdown.get("controlled_release_detected", 0.0)) == 0.0
++            and float(candidate.score_breakdown.get("recovery_continuation_valid", 0.0)) > 0.0
++            and candidate.contact_frames >= 5
++        ):
++            action_end = max(candidate.action_end or candidate.trigger_time, candidate.trigger_time)
++            current_tail = max(0.0, candidate.end - action_end)
++            if current_tail + 1e-6 < distribution_unreleased_control_tail:
++                desired_end = min(duration, action_end + distribution_unreleased_control_tail)
++                if desired_end > candidate.end:
++                    candidate.end = desired_end
++                    candidate.clip_boundary_reason = "distribution_unreleased_control_tail"
++                    candidate.score_breakdown.update({
++                        "distribution_unreleased_control_tail_applied": 1.0,
++                        "distribution_unreleased_control_tail_seconds": distribution_unreleased_control_tail,
++                        "distribution_unreleased_control_tail_effective_end": candidate.end,
++                    })
++
++        # Strong merged catch/control can otherwise end immediately after the final
++        # observed possession frame. Keep a small minimum tail for that specific
++        # merged-action-core shape (V15.0.2 clip 26).
++        if (
++            candidate.accepted
++            and candidate.category == "catch_or_control"
++            and candidate.clip_boundary_reason == "merged_action_core"
++            and candidate.contact_frames >= 40
++        ):
++            action_end = max(candidate.action_end or candidate.trigger_time, candidate.trigger_time)
++            desired_end = min(duration, action_end + catch_control_merged_core_minimum_tail)
++            if desired_end > candidate.end:
++                candidate.end = desired_end
++                candidate.clip_boundary_reason = "merged_action_core_minimum_tail"
++                candidate.score_breakdown.update({
++                    "catch_control_merged_core_minimum_tail_applied": 1.0,
++                    "catch_control_merged_core_minimum_tail_seconds": catch_control_merged_core_minimum_tail,
++                    "catch_control_merged_core_minimum_tail_effective_end": candidate.end,
++                })
++
++        # Broad diagnostic recovery merges can contain several low-value windows plus
++        # one concrete keeper action. Focus them on the strongest original child
++        # instead of exporting the entire diagnostic envelope.
++        if (
++            candidate.accepted
++            and candidate.candidate_id.startswith("diagnostic-recovery-")
++            and candidate.category == "recovery_uncovered_activity"
++            and len(candidate.merged_from) >= 3
++            and candidate.contact_frames <= 12
++        ):
++            diagnostic_children = [
++                source_candidate_snapshots.get(child_id)
++                for child_id in candidate.merged_from
++                if child_id.startswith("diagnostic-recovery-")
++            ]
++            diagnostic_children = [child for child in diagnostic_children if child]
++            if diagnostic_children:
++                strongest = max(diagnostic_children, key=lambda child: float(child["event_score"]))
++                focused_start = max(candidate.start, float(strongest["action_start"]) - diagnostic_recovery_focus_pre)
++                focused_end = min(candidate.end, float(strongest["action_end"]) + diagnostic_recovery_focus_post)
++                if focused_end > focused_start and (focused_start > candidate.start or focused_end < candidate.end):
++                    candidate.start = focused_start
++                    candidate.end = focused_end
++                    candidate.clip_boundary_reason = "diagnostic_recovery_strongest_child_window"
++                    candidate.score_breakdown.update({
++                        "diagnostic_recovery_focus_applied": 1.0,
++                        "diagnostic_recovery_focus_pre_seconds": diagnostic_recovery_focus_pre,
++                        "diagnostic_recovery_focus_post_seconds": diagnostic_recovery_focus_post,
++                    })
++
++        # Diagnostic recovery promoted to keeper_clearance can accumulate an early
++        # clearance and a later, much stronger control. Focus the exported clip on
++        # the strongest accepted child action while retaining a small lead/tail.
++        if (
++            candidate.accepted
++            and candidate.candidate_id.startswith("diagnostic-recovery-")
++            and candidate.category == "keeper_clearance"
++            and len(candidate.merged_from) >= 3
++        ):
++            merged_children = [
++                source_candidate_snapshots.get(child_id)
++                for child_id in candidate.merged_from
++                if source_candidate_snapshots.get(child_id)
++            ]
++            if merged_children:
++                strongest = max(merged_children, key=lambda child: int(child["contact_frames"]))
++                focused_start = max(candidate.start, float(strongest["action_start"]) - diagnostic_clearance_focus_pre)
++                focused_end = min(candidate.end, float(strongest["action_end"]) + diagnostic_clearance_focus_post)
++                if focused_end > focused_start and (focused_start > candidate.start or focused_end < candidate.end):
++                    candidate.start = focused_start
++                    candidate.end = focused_end
++                    candidate.clip_boundary_reason = "diagnostic_clearance_strongest_child_window"
++                    candidate.score_breakdown.update({
++                        "diagnostic_clearance_focus_applied": 1.0,
++                        "diagnostic_clearance_focus_pre_seconds": diagnostic_clearance_focus_pre,
++                        "diagnostic_clearance_focus_post_seconds": diagnostic_clearance_focus_post,
++                    })
++
+         # V15.0.1: sustained-pressure recovery can be accepted from a broad
+         # diagnostic merge window. Once accepted, keep the active trailing
+         # phase instead of exporting the long quiet lead-in (V15 clip 26).
+@@ -3325,6 +3495,11 @@ def clamp_clip_windows_to_sources(items: list[Candidate], manifest, clips_cfg: d
+                 next_source = manifest.files[source_index + 1]
+                 contiguous = abs(next_source.global_start_seconds - source.global_end_seconds) <= 0.05
+                 minimum_tail = max(0.0, float(clips_cfg.get("distribution_minimum_tail_seconds", 2.5)))
++                if float(candidate.score_breakdown.get("distribution_unreleased_control_tail_applied", 0.0)) > 0.0:
++                    minimum_tail = max(
++                        minimum_tail,
++                        float(clips_cfg.get("distribution_unreleased_control_tail_seconds", minimum_tail)),
++                    )
+                 desired_end = min(old_end, candidate.action_end + minimum_tail)
+                 if contiguous and desired_end > candidate.end:
+                     candidate.end = min(desired_end, next_source.global_end_seconds)
+diff --git a/tests/__pycache__/test_action_aware_clips.cpython-313-pytest-9.0.2.pyc b/tests/__pycache__/test_action_aware_clips.cpython-313-pytest-9.0.2.pyc
+index 2eb4bc0567faa7e97b257d2a7f3581a4c6125ffa..d36ca125cf81e5443f6f10426074dc0904dfc5cf 100644
+GIT binary patch
+delta 51
+zcmaFzkp1>UcJ9x-yj%=GFk64kLT)Y*6aC!068)6Kl0^M7LsR3_ip1oSW(}_G8eEKf
+Go&f;7)e!*z
+
+delta 60
+zcmccpkp0O+cJ9x-yj%=Ga7%IVLT)ZuTm9U;68)6Kl0^M7LsJ8z^8BJ~{p8Z3qSU++
+P<7RoT?ebiVd!7LRZUYo+
+
+diff --git a/tests/__pycache__/test_classic_action_rescue.cpython-313-pytest-9.0.2.pyc b/tests/__pycache__/test_classic_action_rescue.cpython-313-pytest-9.0.2.pyc
+index 368669542ea4f9e992b6b9873d52772928775351..3d8c2a91db1d825425bf2886c7cd4913589afadb 100644
+GIT binary patch
+delta 46
+zcmaDXe@mYGGcPX}0}#yCU$c?>5{HPner{fgeoA6VqJEj7sc~vWVsgpmUmP#l09J4h
+Avj6}9
+
+delta 55
+zcmca5|5%>;GcPX}0}yCD%G}6(i9^;wKR2&LKP9mwQNPU4)WE1bzbIQjxwNP#HLt{Y
+J^GA-CYyj+y68iuE
+
+diff --git a/tests/__pycache__/test_cli_progress.cpython-313-pytest-9.0.2.pyc b/tests/__pycache__/test_cli_progress.cpython-313-pytest-9.0.2.pyc
+index 445163ef7ebafa56823a9d84775280da2be369ad..3b1a724697fc34751c3dc1f7049f8164ad716777 100644
+GIT binary patch
+delta 46
+zcmZpR_#4jsnU|M~0SIR6ui40L!YiVupPN^rpORRTs9$DiYMfe;m|U_shIf@507|+J
+AhyVZp
+
+delta 55
+zcmewx-WI|AnU|M~0SGi6Wp3m);gvPl&&?~*Pf09E)GsqMH83jAFUr<WE-flb%_}k9
+J9L&2)4glT~5zqht
+
+diff --git a/tests/__pycache__/test_detection.cpython-313-pytest-9.0.2.pyc b/tests/__pycache__/test_detection.cpython-313-pytest-9.0.2.pyc
+index 9fcb1f0283c49072da42cee88bfd9beacc1a74b5..25ecb9a4d43236c30b8886a793f2cd1b444cf5f4 100644
+GIT binary patch
+delta 48
+zcmey{%=o35k^3_*FBbz4%+_DCkvoe~L|Z>MuS7p3u_RHy%+S<0wIVUOWb-7(YzF{$
+C1`mS(
+
+delta 57
+zcmey;%=ovNk^3_*FBbz4Xgtc?$eqO~Yoec<SE8SiSdyq;W@u_)RGwdyt)E<4RFs-m
+LV!XMNG1~zE5yTS9
+
+diff --git a/tests/__pycache__/test_event_engine.cpython-313-pytest-9.0.2.pyc b/tests/__pycache__/test_event_engine.cpython-313-pytest-9.0.2.pyc
+index a9afe22d7681cdf82fa1be27b7e6777a36a3f79d..b9e4f0a94b545c22f99509893b0e1e552b9fd665 100644
+GIT binary patch
+delta 46
+zcmZ3HFh7C&GcPX}0}#yCU$c>0nNdVfKR2&LKP9mwQNPU4)Ht;wF}Y;3H{)GB06>Qh
+AW&i*H
+
+delta 55
+zcmbQAup)u`GcPX}0}yCD%G}7U%qVNFpPN^rpORRTs9$DiYG72JUzDw%Tv}9=npa}H
+J*@^M49stl;5v~9L
+
+diff --git a/tests/__pycache__/test_keeper_bootstrap.cpython-313-pytest-9.0.2.pyc b/tests/__pycache__/test_keeper_bootstrap.cpython-313-pytest-9.0.2.pyc
+index 6afb72568108ed444345d03b2c825e1513844d30..d161d781e5d212faad56a84c09aff61056480288 100644
+GIT binary patch
+delta 46
+zcmbPc&}+c`nU|M~0SIR6ui3~Q#4BQ?pPN^rpORRTs9$DiYMfe;m|U{Cigykd05G`?
+A_W%F@
+
+delta 55
+zcmeA*m}bEJnU|M~0SGi6Wp3mS;+3`5&&?~*Pf09E)GsqMH83jAFUr<WE-flb%_}k9
+JT*y0z3jn?z5kCL`
+
+diff --git a/tests/__pycache__/test_quality.cpython-313-pytest-9.0.2.pyc b/tests/__pycache__/test_quality.cpython-313-pytest-9.0.2.pyc
+index 1ba10a99cda037569512190c7f3ce0b4bce90f90..3c2c5bb7a6037afb560e17a165eabc8c776fe5f8 100644
+GIT binary patch
+delta 46
+zcmbQJ(V@ZpnU|M~0SIR6ui40L$R?txpPN^rpORRTs9$DiYMfe;m|U_sl5Gbs04ARe
+AqW}N^
+
+delta 55
+zcmeCsn5e=1nU|M~0SGi6Wp3m)WRo@0&&?~*Pf09E)GsqMH83jAFUr<WE-flb%_}k9
+J9Kg1N7XYzg5bFQ{
+
+diff --git a/tests/__pycache__/test_recovery_pass.cpython-313-pytest-9.0.2.pyc b/tests/__pycache__/test_recovery_pass.cpython-313-pytest-9.0.2.pyc
+index 11008ebf176f8b2450dc7260584d6ddbed175f10..487d1b95247a338edbcb1e77b1d8cceb207f755d 100644
+GIT binary patch
+delta 48
+zcmaF=fce=2X710tyj%=GFk64kM(%%1BKrEdc_sQOi6x2pWrn84sTGOIC7aclJ>LQV
+DqaP68
+
+delta 57
+zcmaF%fcgCcX710tyj%=G;2=AFBlkZhSquH#yb}GC#F9k)GDA}Xqw@TsZ2jcYqN3Ei
+L664LX%${!nG=meU
+
+diff --git a/tests/__pycache__/test_sources.cpython-313-pytest-9.0.2.pyc b/tests/__pycache__/test_sources.cpython-313-pytest-9.0.2.pyc
+index 616cc7a91c175fab6e80a1a62b92f2a57e734f43..9a9cf3acf7f5e88a090c0fe697001339e40dcb0f 100644
+GIT binary patch
+delta 46
+zcmbPW-fqtQnU|M~0SIR6ui3~g%p#(xpPN^rpORRTs9$DiYMfe;m|U{ink7^m04B8!
+ACIA2c
+
+delta 55
+zcmZoSpJ2}YnU|M~0SGi6Wp3maW|1}0&&?~*Pf09E)GsqMH83jAFUr<WE-flb%_}k9
+JY{U{O4gj%J5N-ef
+
+diff --git a/tests/__pycache__/test_store.cpython-313-pytest-9.0.2.pyc b/tests/__pycache__/test_store.cpython-313-pytest-9.0.2.pyc
+index e67b11a9c3d5d6b54aaf5d6ede2e8c8fe2c78ca8..1fbcebb9b10672d032e9f79b699f95be3fcc5f08 100644
+GIT binary patch
+delta 46
+zcmZpd`6tc&nU|M~0SIR6ui41`luJZiKR2&LKP9mwQNPU4)Ht;wF}Y+jFZVAd07w!J
+AoB#j-
+
+delta 55
+zcmew--7drZnU|M~0SGi6Wp3nt$|Y-{pPN^rpORRTs9$DiYG72JUzDw%Tv}9=npa}H
+JnT7io69C;K5##^>
+
+diff --git a/tests/__pycache__/test_video.cpython-313-pytest-9.0.2.pyc b/tests/__pycache__/test_video.cpython-313-pytest-9.0.2.pyc
+index ce26afce38390b922fe6649656c56adcf3920c94..a2b168c8935eac1b1dc48f361836c0e4343ad23f 100644
+GIT binary patch
+delta 46
+zcmX@0zFnRBGcPX}0}#yCU$c?>8oP+Per{fgeoA6VqJEj7sc~vWVsgpmf9!|20ZVHS
+AQ2+n{
+
+delta 55
+zcmdn4en6f3GcPX}0}yCD%G}6(ja}A2KR2&LKP9mwQNPU4)WE1bzbIQjxwNP#HLt{Y
+J^H=sm+yLJ#5}5!1
+
+diff --git a/tests/__pycache__/test_virtual_timeline.cpython-313-pytest-9.0.2.pyc b/tests/__pycache__/test_virtual_timeline.cpython-313-pytest-9.0.2.pyc
+index c9c40da87ebf3caa6b3e018c9153e63c4a6a20fc..1db96b2aa3fb66a4372910c54e6bd6d5b6b096f0 100644
+GIT binary patch
+delta 46
+zcmbO()hEUMnU|M~0SIR6ui3~Q#U^5;pPN^rpORRTs9$DiYMfe;m|U{CiESzy04bjh
+A!~g&Q
+
+delta 55
+zcmeB^nl8otnU|M~0SGi6Wp3n-Vw1Jj&&?~*Pf09E)GsqMH83jAFUr<WE-flb%_}k9
+JT*)?-4FI*15extT
+
+diff --git a/tests/test_v15_0_3_stabilization.py b/tests/test_v15_0_3_stabilization.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..3998831e1ca1c04068a1aeb678a7e266732e6bdb
+--- /dev/null
++++ b/tests/test_v15_0_3_stabilization.py
+@@ -0,0 +1,205 @@
++from types import SimpleNamespace
++
++import pytest
++
++from goalkeeper_highlights.detection import (
++    _has_real_keeper_interaction,
++    clamp_clip_windows_to_sources,
++    extend_and_chain_clip_windows,
++)
++from goalkeeper_highlights.models import Candidate
++
++
++def c(**kw):
++    base = dict(
++        start=0.0,
++        end=10.0,
++        trigger_time=5.0,
++        min_normalized_distance=0.2,
++        keeper_track_id=1,
++        accepted=True,
++        identity_confidence=0.75,
++        ball_confidence=0.5,
++        contact_frames=4,
++        event_score=0.5,
++        action_start=4.0,
++        action_end=6.0,
++        score_breakdown={},
++    )
++    base.update(kw)
++    return Candidate(**base)
++
++
++def test_clip29_dynamics_only_recovery_needs_corroboration():
++    x = c(
++        category="recovery_uncovered_activity",
++        recovery_candidate=True,
++        contact_frames=1,
++        ball_confidence=0.359,
++        identity_confidence=0.65,
++        keeper_motion=1.065,
++        event_score=0.637,
++        min_normalized_distance=0.382,
++        possession_duration=0.0,
++    )
++    cfg = {
++        "interaction_validation": {
++            "enabled": True,
++            "minimum_motion_signal": 0.08,
++            "minimum_recovery_interaction_score": 0.45,
++            "recovery_keeper_dynamics_min_motion": 0.75,
++            "recovery_keeper_dynamics_min_ball_confidence": 0.30,
++            "recovery_keeper_dynamics_min_identity_confidence": 0.60,
++            "recovery_keeper_dynamics_min_contact_frames": 2,
++            "recovery_keeper_dynamics_min_possession_seconds": 0.20,
++            "recovery_keeper_dynamics_max_distance": 0.30,
++        }
++    }
++    assert not _has_real_keeper_interaction(x, cfg)
++    assert x.rejection_reason == "insufficient_recovery_interaction_score"
++
++
++def test_unreleased_control_tail_survives_contiguous_source_boundary():
++    x = c(
++        candidate_id="clip-11",
++        start=1561.36,
++        end=1579.76,
++        trigger_time=1565.36,
++        category="distribution",
++        action_start=1565.36,
++        action_end=1567.76,
++        contact_frames=8,
++        score_breakdown={
++            "controlled_release_detected": 0.0,
++            "recovery_continuation_valid": 1.0,
++        },
++    )
++    cfg = {
++        "interaction_validation": {"enabled": False},
++        "distribution_unreleased_control_tail_seconds": 6.5,
++        "distribution_minimum_tail_seconds": 2.5,
++    }
++    planned = extend_and_chain_clip_windows([x], 3036.0, cfg)[0]
++    assert planned.end == pytest.approx(1574.26)
++    manifest = SimpleNamespace(
++        files=[
++            SimpleNamespace(global_start_seconds=0.0, global_end_seconds=1568.16),
++            SimpleNamespace(global_start_seconds=1568.16, global_end_seconds=3036.0),
++        ]
++    )
++    clamp_clip_windows_to_sources([planned], manifest, cfg)
++    assert planned.end == pytest.approx(1574.26)
++    assert planned.score_breakdown["distribution_cross_source_tail_applied"] == 1.0
++
++
++def test_restart_control_compaction_never_ends_before_long_observed_action():
++    x = c(
++        candidate_id="clip-24",
++        start=2371.28,
++        end=2434.04,
++        trigger_time=2375.28,
++        category="catch_or_control",
++        action_start=2375.28,
++        action_end=2423.04,
++        contact_frames=428,
++        possession_duration=17.36,
++        score_breakdown={
++            "restart_control_rescue_applied": 1.0,
++            "restart_control_rescue_original_start": 2371.28,
++            "restart_control_rescue_original_end": 2427.04,
++        },
++    )
++    cfg = {
++        "interaction_validation": {"enabled": False},
++        "restart_control_rescue_max_clip_seconds": 18.0,
++        "restart_control_rescue_action_tail_seconds": 4.0,
++        "restart_control_rescue_long_possession_min_seconds": 5.0,
++        "restart_control_rescue_long_contact_min_frames": 20,
++    }
++    result = extend_and_chain_clip_windows([x], 3036.0, cfg)[0]
++    assert result.end == pytest.approx(2427.04)
++    assert result.score_breakdown["restart_control_rescue_action_end_preserved"] == 1.0
++
++
++def test_merged_catch_core_keeps_minimum_tail():
++    x = c(
++        candidate_id="clip-26",
++        start=2704.36,
++        end=2722.36,
++        trigger_time=2708.88,
++        category="catch_or_control",
++        action_start=2708.88,
++        action_end=2720.80,
++        contact_frames=93,
++        possession_duration=5.6,
++        clip_boundary_reason="merged_action_core",
++        merged_from=["a", "b"],
++    )
++    cfg = {
++        "interaction_validation": {"enabled": False},
++        "catch_control_merged_core_minimum_tail_seconds": 2.5,
++    }
++    result = extend_and_chain_clip_windows([x], 3036.0, cfg)[0]
++    assert result.end >= 2723.30
++
++
++def test_broad_diagnostic_recovery_focuses_strongest_diagnostic_child():
++    main = c(
++        candidate_id="diagnostic-recovery-0011",
++        start=2144.0,
++        end=2181.84,
++        trigger_time=2168.0,
++        category="recovery_uncovered_activity",
++        recovery_candidate=True,
++        action_start=2148.0,
++        action_end=2177.84,
++        contact_frames=8,
++        merged_from=["diagnostic-recovery-0012", "diagnostic-recovery-0013", "diagnostic-recovery-0014", "raw-0031"],
++    )
++    children = [
++        c(candidate_id="diagnostic-recovery-0012", start=2156, end=2158, action_start=2156, action_end=2158, event_score=.33, accepted=False, continuation_absorbed=True),
++        c(candidate_id="diagnostic-recovery-0013", start=2162, end=2164, action_start=2162, action_end=2164, event_score=.50, accepted=False, continuation_absorbed=True),
++        c(candidate_id="diagnostic-recovery-0014", start=2168, end=2170, action_start=2168, action_end=2170, event_score=.63, accepted=False, continuation_absorbed=True),
++        c(candidate_id="raw-0031", start=2176.72, end=2177.84, action_start=2176.72, action_end=2177.84, event_score=.40, accepted=False, continuation_absorbed=True),
++    ]
++    cfg = {
++        "interaction_validation": {"enabled": False},
++        "diagnostic_recovery_focus_pre_seconds": 2.0,
++        "diagnostic_recovery_focus_post_seconds": 4.0,
++    }
++    result = extend_and_chain_clip_windows([main, *children], 3036.0, cfg)
++    focused = next(item for item in result if item.candidate_id == "diagnostic-recovery-0011")
++    assert focused.start == pytest.approx(2166.0)
++    assert focused.end == pytest.approx(2174.0)
++    assert focused.clip_boundary_reason == "diagnostic_recovery_strongest_child_window"
++
++
++def test_diagnostic_clearance_focuses_last_strong_control_child():
++    main = c(
++        candidate_id="diagnostic-recovery-0019",
++        start=2830.0,
++        end=2875.0,
++        trigger_time=2850.32,
++        category="keeper_clearance",
++        recovery_candidate=True,
++        action_start=2836.0,
++        action_end=2866.0,
++        contact_frames=158,
++        merged_from=["raw-0045", "raw-0046", "raw-0047", "raw-0048"],
++    )
++    children = [
++        c(candidate_id="raw-0045", action_start=2848.0, action_end=2848.72, contact_frames=3, accepted=False, continuation_absorbed=True),
++        c(candidate_id="raw-0046", action_start=2848.0, action_end=2849.6, contact_frames=3, accepted=False, continuation_absorbed=True),
++        c(candidate_id="raw-0047", action_start=2849.68, action_end=2853.68, contact_frames=34, accepted=False, continuation_absorbed=True),
++        c(candidate_id="raw-0048", action_start=2856.16, action_end=2866.0, contact_frames=117, accepted=False, continuation_absorbed=True),
++    ]
++    cfg = {
++        "interaction_validation": {"enabled": False},
++        "diagnostic_clearance_focus_pre_seconds": 1.0,
++        "diagnostic_clearance_focus_post_seconds": 2.0,
++    }
++    result = extend_and_chain_clip_windows([main, *children], 3036.0, cfg)
++    focused = next(item for item in result if item.candidate_id == "diagnostic-recovery-0019")
++    assert focused.start == pytest.approx(2855.16)
++    assert focused.end == pytest.approx(2868.0)
++    assert focused.clip_boundary_reason == "diagnostic_clearance_strongest_child_window"

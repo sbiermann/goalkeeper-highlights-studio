@@ -1,4 +1,5 @@
-Current release: 0.15.4 (V15.0.4). Separator cards in the combined highlight video are completed; the validated 0.13 detection/analysis baseline remains unchanged. Next quality focus remains clips 21+ and validation on additional videos.
+Current release: 0.16.6 (V16.0.6), rollback of accelerated keeper handover after real-game regression. Pending real-game validation for clips 003, 010, 018 and 020; next steps: appearance/track diagnostics and event recovery, then action-aware clip boundaries.
+
 
 # Roadmap
 

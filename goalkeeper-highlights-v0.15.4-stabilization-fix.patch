@@ -1,0 +1,444 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 4069ab5..beca279 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,3 +1,10 @@
++## 0.15.4 (V15.0.4)
++
++- Longer stationary keeper-control tails, including across contiguous source-file boundaries.
++- +2 s for the remaining strong-release and merged catch/control tail cases.
++- Production trigger/action fallbacks for broad diagnostic recovery/clearance merges when child candidates were already absorbed.
++- V15.0.3 restart-control and motion-only recovery rejection behavior remains unchanged.
++
+ ## 0.15.3 (V15.0.3)
+ 
+ - Stabilizes clip boundaries from the V15.0.2 validation run without changing the established accepted/rejected decisions outside the targeted recovery false positive.
+diff --git a/README.md b/README.md
+index d8d41ed..a0be2ed 100644
+--- a/README.md
++++ b/README.md
+@@ -1,6 +1,6 @@
+ # Goalkeeper Highlights Studio
+ 
+-**Version 0.15.3 (V15.0.3)**
++**Version 0.15.4 (V15.0.4)**
+ 
+ Lokale CLI-Anwendung zur automatischen Erkennung und Erstellung von Torwart-Highlights aus Fußballvideos. Die Pipeline kombiniert YOLO11 (Ultralytics), ByteTrack, eine zeitbasierte Ereignislogik, SQLite, FFmpeg und optional Qwen-Vision-Modelle.
+ 
+@@ -15,7 +15,11 @@ Lokale CLI-Anwendung zur automatischen Erkennung und Erstellung von Torwart-High
+ - **Recovery-Pass**: Zusätzlicher Durchlauf zur Erkennung möglicherweise übersehener Aktionen.
+ - **Clip-Erstellung**: Automatischer Schnitt und Zusammenbau der Highlights mit FFmpeg.
+ - **Umfangreiche Berichte**: HTML-Reports mit eingebetteten Videos (HTML5-Player), SQLite-Datenbank und JSON/CSV-Exporte.
+-- **Diagnose**: Automatisches Debug-Paket (`goalkeeper_highlights_debug_v0.15.3.zip`) für detaillierte Fehleranalysen ohne Videodateien.
++- **Diagnose**: Automatisches Debug-Paket (`goalkeeper_highlights_debug_v0.15.4.zip`) für detaillierte Fehleranalysen ohne Videodateien.
++
++## V15.0.4: Boundary-Finishing und Diagnostic-Fallbacks
++
++V15.0.4 stabilisiert die verbleibenden Grenzen aus dem V15.0.3-Realtest: stationäre Keeper-Control-Distributionen erhalten einen längeren sichtbaren Abschluss (auch über nahtlose Quelldateigrenzen), Strong-Release- und starke gemergte Catch/Control-Aktionen erhalten gezielte zusätzliche Tails. Breite Diagnostic-Recovery- und Diagnostic-Clearance-Merges besitzen nun produktionssichere Trigger-/Action-Fallbacks, wenn absorbierte Child-Kandidaten beim finalen Clip-Planning nicht mehr vorhanden sind. Bereits validierte Restart-Control- und Recovery-Reject-Entscheidungen bleiben unverändert.
+ 
+ ## V15.0.3: Stabilisierung der Aktionsgrenzen
+ 
+@@ -192,7 +196,7 @@ Die Ergebnisse werden im Ordner `<video>_goalkeeper_highlights/` gespeichert:
+ ## Debug-Paket
+ 
+ Nach jedem erfolgreichen Lauf wird automatisch ein Debug-Paket erstellt:
+-`goalkeeper_highlights_debug_v0.15.3.zip`
++`goalkeeper_highlights_debug_v0.15.4.zip`
+ 
+ Dieses Paket enthält **keine Videodateien**, sondern wichtige Diagnosedaten:
+ - `candidate_pipeline_trace.json`: Komplette Historie aller Kandidaten.
+diff --git a/ROADMAP.md b/ROADMAP.md
+index 52cc340..9753813 100644
+--- a/ROADMAP.md
++++ b/ROADMAP.md
+@@ -1,4 +1,4 @@
+-Current release: 0.15.3 (V15.0.3). Separator cards in the combined highlight video are completed; the validated 0.13 detection/analysis baseline remains unchanged. Next quality focus remains clips 21+ and validation on additional videos.
++Current release: 0.15.4 (V15.0.4). Separator cards in the combined highlight video are completed; the validated 0.13 detection/analysis baseline remains unchanged. Next quality focus remains clips 21+ and validation on additional videos.
+ 
+ # Roadmap
+ 
+diff --git a/config/default.yaml b/config/default.yaml
+index 4aab5f1..814a0ee 100644
+--- a/config/default.yaml
++++ b/config/default.yaml
+@@ -132,13 +132,18 @@ clips:
+   max_dynamic_clip_seconds: 45.0
+   distribution_minimum_tail_seconds: 2.5
+   distribution_unreleased_control_tail_seconds: 6.5
++  distribution_unreleased_stationary_control_tail_seconds: 8.5
++  distribution_unreleased_stationary_max_departure_speed: 0.5
+   distribution_compact_release_extra_tail_seconds: 4.5
++  distribution_strong_release_extra_tail_seconds: 6.5
+   recovery_pressure_active_window_seconds: 22.0
+   recovery_pressure_active_tail_seconds: 0.04
+   diagnostic_recovery_focus_pre_seconds: 2.0
+   diagnostic_recovery_focus_post_seconds: 4.0
++  diagnostic_recovery_trigger_post_seconds: 6.0
+   diagnostic_clearance_focus_pre_seconds: 1.0
+   diagnostic_clearance_focus_post_seconds: 2.0
++  diagnostic_clearance_trigger_start_offset_seconds: 0.5
+   controlled_release_enabled: true
+   controlled_release_search_seconds: 12.0
+   controlled_release_safety_tail_seconds: 4.0
+@@ -181,7 +186,7 @@ clips:
+   catch_control_isolated_rebalance_min_pre_roll_seconds: 8.0
+   catch_control_isolated_rebalance_max_post_roll_seconds: 5.0
+   catch_control_merged_phase_max_seconds: 18.0
+-  catch_control_merged_core_minimum_tail_seconds: 2.5
++  catch_control_merged_core_minimum_tail_seconds: 4.5
+   # Split a catch/control and a clearly separated later distribution into two
+   # highlights. This is opt-in in code so old callers without these settings
+   # retain the established phase-merge behaviour.
+diff --git a/pyproject.toml b/pyproject.toml
+index 62c90e7..73a53b9 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
+ 
+ [project]
+ name = "goalkeeper-highlights"
+-version = "0.15.3"
++version = "0.15.4"
+ description = "Open-source goalkeeper video analysis with YOLO, ByteTrack, Qwen and FFmpeg"
+ readme = "README.md"
+ requires-python = ">=3.11,<3.13"
+diff --git a/src/goalkeeper_highlights/__init__.py b/src/goalkeeper_highlights/__init__.py
+index 0082b55..2d5e8d4 100644
+--- a/src/goalkeeper_highlights/__init__.py
++++ b/src/goalkeeper_highlights/__init__.py
+@@ -1,3 +1,3 @@
+ import os
+ os.environ["OPENCV_FFMPEG_READ_ATTEMPTS"] = os.environ.get("GOALKEEPER_OPENCV_READ_ATTEMPTS", "65536")
+-__version__ = "0.15.3"
++__version__ = "0.15.4"
+diff --git a/src/goalkeeper_highlights/default.yaml b/src/goalkeeper_highlights/default.yaml
+index 4aab5f1..814a0ee 100644
+--- a/src/goalkeeper_highlights/default.yaml
++++ b/src/goalkeeper_highlights/default.yaml
+@@ -132,13 +132,18 @@ clips:
+   max_dynamic_clip_seconds: 45.0
+   distribution_minimum_tail_seconds: 2.5
+   distribution_unreleased_control_tail_seconds: 6.5
++  distribution_unreleased_stationary_control_tail_seconds: 8.5
++  distribution_unreleased_stationary_max_departure_speed: 0.5
+   distribution_compact_release_extra_tail_seconds: 4.5
++  distribution_strong_release_extra_tail_seconds: 6.5
+   recovery_pressure_active_window_seconds: 22.0
+   recovery_pressure_active_tail_seconds: 0.04
+   diagnostic_recovery_focus_pre_seconds: 2.0
+   diagnostic_recovery_focus_post_seconds: 4.0
++  diagnostic_recovery_trigger_post_seconds: 6.0
+   diagnostic_clearance_focus_pre_seconds: 1.0
+   diagnostic_clearance_focus_post_seconds: 2.0
++  diagnostic_clearance_trigger_start_offset_seconds: 0.5
+   controlled_release_enabled: true
+   controlled_release_search_seconds: 12.0
+   controlled_release_safety_tail_seconds: 4.0
+@@ -181,7 +186,7 @@ clips:
+   catch_control_isolated_rebalance_min_pre_roll_seconds: 8.0
+   catch_control_isolated_rebalance_max_post_roll_seconds: 5.0
+   catch_control_merged_phase_max_seconds: 18.0
+-  catch_control_merged_core_minimum_tail_seconds: 2.5
++  catch_control_merged_core_minimum_tail_seconds: 4.5
+   # Split a catch/control and a clearly separated later distribution into two
+   # highlights. This is opt-in in code so old callers without these settings
+   # retain the established phase-merge behaviour.
+diff --git a/src/goalkeeper_highlights/detection.py b/src/goalkeeper_highlights/detection.py
+index 26d3fd8..5986238 100644
+--- a/src/goalkeeper_highlights/detection.py
++++ b/src/goalkeeper_highlights/detection.py
+@@ -2574,10 +2574,22 @@ def extend_and_chain_clip_windows(items: list[Candidate], duration: float, clips
+     merged_moderate_post_roll = max(0.0, float(clips_cfg.get("catch_control_merged_moderate_post_roll_seconds", 6.0)))
+     diagnostic_save_trailing_core = max(6.0, float(clips_cfg.get("diagnostic_save_trailing_core_seconds", 10.0)))
+     distribution_compact_release_extra_tail = max(0.0, float(clips_cfg.get("distribution_compact_release_extra_tail_seconds", 2.0)))
++    distribution_strong_release_extra_tail = max(
++        distribution_compact_release_extra_tail,
++        float(clips_cfg.get("distribution_strong_release_extra_tail_seconds", distribution_compact_release_extra_tail)),
++    )
+     distribution_unreleased_control_tail = max(
+         0.0,
+         float(clips_cfg.get("distribution_unreleased_control_tail_seconds", 0.0)),
+     )
++    distribution_unreleased_stationary_control_tail = max(
++        distribution_unreleased_control_tail,
++        float(clips_cfg.get("distribution_unreleased_stationary_control_tail_seconds", distribution_unreleased_control_tail)),
++    )
++    distribution_unreleased_stationary_max_departure = max(
++        0.0,
++        float(clips_cfg.get("distribution_unreleased_stationary_max_departure_speed", 0.5)),
++    )
+     restart_control_rescue_action_tail = max(
+         0.0,
+         float(clips_cfg.get("restart_control_rescue_action_tail_seconds", 0.0)),
+@@ -2602,6 +2614,10 @@ def extend_and_chain_clip_windows(items: list[Candidate], duration: float, clips
+         0.0,
+         float(clips_cfg.get("diagnostic_recovery_focus_post_seconds", 0.0)),
+     )
++    diagnostic_recovery_trigger_post = max(
++        diagnostic_recovery_focus_post,
++        float(clips_cfg.get("diagnostic_recovery_trigger_post_seconds", diagnostic_recovery_focus_post)),
++    )
+     diagnostic_clearance_focus_pre = max(
+         0.0,
+         float(clips_cfg.get("diagnostic_clearance_focus_pre_seconds", 0.0)),
+@@ -2610,6 +2626,10 @@ def extend_and_chain_clip_windows(items: list[Candidate], duration: float, clips
+         0.0,
+         float(clips_cfg.get("diagnostic_clearance_focus_post_seconds", 0.0)),
+     )
++    diagnostic_clearance_trigger_start_offset = max(
++        0.0,
++        float(clips_cfg.get("diagnostic_clearance_trigger_start_offset_seconds", 0.0)),
++    )
+     restart_recovery_compact_core_seconds = max(6.0, float(clips_cfg.get("distribution_restart_recovery_compact_core_seconds", 10.0)))
+     restart_recovery_compact_min_action_seconds = max(6.0, float(clips_cfg.get("distribution_restart_recovery_compact_min_action_seconds", 12.0)))
+     restart_recovery_compact_max_departure = max(0.0, float(clips_cfg.get("distribution_restart_recovery_compact_max_departure_speed", 10.0)))
+@@ -3017,7 +3037,7 @@ def extend_and_chain_clip_windows(items: list[Candidate], duration: float, clips
+             and float(candidate.score_breakdown.get("distribution_compact_core_applied", 0.0)) == 0.0
+             and candidate.departure_speed >= distribution_compact_release_min_departure
+         ):
+-            strong_release_extra_tail = distribution_compact_release_extra_tail
++            strong_release_extra_tail = distribution_strong_release_extra_tail
+             desired_end = min(duration, candidate.end + strong_release_extra_tail)
+             if desired_end > candidate.end:
+                 candidate.end = desired_end
+@@ -3350,15 +3370,19 @@ def extend_and_chain_clip_windows(items: list[Candidate], duration: float, clips
+             and candidate.contact_frames >= 5
+         ):
+             action_end = max(candidate.action_end or candidate.trigger_time, candidate.trigger_time)
++            target_tail = distribution_unreleased_control_tail
++            if candidate.departure_speed <= distribution_unreleased_stationary_max_departure:
++                target_tail = distribution_unreleased_stationary_control_tail
+             current_tail = max(0.0, candidate.end - action_end)
+-            if current_tail + 1e-6 < distribution_unreleased_control_tail:
+-                desired_end = min(duration, action_end + distribution_unreleased_control_tail)
++            if current_tail + 1e-6 < target_tail:
++                desired_end = min(duration, action_end + target_tail)
+                 if desired_end > candidate.end:
+                     candidate.end = desired_end
+                     candidate.clip_boundary_reason = "distribution_unreleased_control_tail"
+                     candidate.score_breakdown.update({
+                         "distribution_unreleased_control_tail_applied": 1.0,
+-                        "distribution_unreleased_control_tail_seconds": distribution_unreleased_control_tail,
++                        "distribution_unreleased_control_tail_seconds": target_tail,
++                        "distribution_unreleased_stationary_tail_applied": 1.0 if target_tail > distribution_unreleased_control_tail else 0.0,
+                         "distribution_unreleased_control_tail_effective_end": candidate.end,
+                     })
+ 
+@@ -3402,15 +3426,22 @@ def extend_and_chain_clip_windows(items: list[Candidate], duration: float, clips
+                 strongest = max(diagnostic_children, key=lambda child: float(child["event_score"]))
+                 focused_start = max(candidate.start, float(strongest["action_start"]) - diagnostic_recovery_focus_pre)
+                 focused_end = min(candidate.end, float(strongest["action_end"]) + diagnostic_recovery_focus_post)
+-                if focused_end > focused_start and (focused_start > candidate.start or focused_end < candidate.end):
+-                    candidate.start = focused_start
+-                    candidate.end = focused_end
+-                    candidate.clip_boundary_reason = "diagnostic_recovery_strongest_child_window"
+-                    candidate.score_breakdown.update({
+-                        "diagnostic_recovery_focus_applied": 1.0,
+-                        "diagnostic_recovery_focus_pre_seconds": diagnostic_recovery_focus_pre,
+-                        "diagnostic_recovery_focus_post_seconds": diagnostic_recovery_focus_post,
+-                    })
++                reason = "diagnostic_recovery_strongest_child_window"
++            else:
++                focused_start = max(candidate.start, candidate.trigger_time - diagnostic_recovery_focus_pre)
++                focused_end = min(candidate.end, candidate.trigger_time + diagnostic_recovery_trigger_post)
++                reason = "diagnostic_recovery_trigger_window"
++            if focused_end > focused_start and (focused_start > candidate.start or focused_end < candidate.end):
++                candidate.start = focused_start
++                candidate.end = focused_end
++                candidate.clip_boundary_reason = reason
++                candidate.score_breakdown.update({
++                    "diagnostic_recovery_focus_applied": 1.0,
++                    "diagnostic_recovery_focus_fallback_trigger": 1.0 if not diagnostic_children else 0.0,
++                    "diagnostic_recovery_focus_pre_seconds": diagnostic_recovery_focus_pre,
++                    "diagnostic_recovery_focus_post_seconds": diagnostic_recovery_focus_post,
++                    "diagnostic_recovery_trigger_post_seconds": diagnostic_recovery_trigger_post,
++                })
+ 
+         # Diagnostic recovery promoted to keeper_clearance can accumulate an early
+         # clearance and a later, much stronger control. Focus the exported clip on
+@@ -3430,15 +3461,64 @@ def extend_and_chain_clip_windows(items: list[Candidate], duration: float, clips
+                 strongest = max(merged_children, key=lambda child: int(child["contact_frames"]))
+                 focused_start = max(candidate.start, float(strongest["action_start"]) - diagnostic_clearance_focus_pre)
+                 focused_end = min(candidate.end, float(strongest["action_end"]) + diagnostic_clearance_focus_post)
+-                if focused_end > focused_start and (focused_start > candidate.start or focused_end < candidate.end):
+-                    candidate.start = focused_start
+-                    candidate.end = focused_end
+-                    candidate.clip_boundary_reason = "diagnostic_clearance_strongest_child_window"
+-                    candidate.score_breakdown.update({
+-                        "diagnostic_clearance_focus_applied": 1.0,
+-                        "diagnostic_clearance_focus_pre_seconds": diagnostic_clearance_focus_pre,
+-                        "diagnostic_clearance_focus_post_seconds": diagnostic_clearance_focus_post,
+-                    })
++                reason = "diagnostic_clearance_strongest_child_window"
++            else:
++                focused_start = max(candidate.start, candidate.trigger_time + diagnostic_clearance_trigger_start_offset)
++                action_end = max(candidate.action_end or candidate.trigger_time, candidate.trigger_time)
++                focused_end = min(candidate.end, action_end + diagnostic_clearance_focus_post)
++                reason = "diagnostic_clearance_trigger_action_window"
++            if focused_end > focused_start and (focused_start > candidate.start or focused_end < candidate.end):
++                candidate.start = focused_start
++                candidate.end = focused_end
++                candidate.clip_boundary_reason = reason
++                candidate.score_breakdown.update({
++                    "diagnostic_clearance_focus_applied": 1.0,
++                    "diagnostic_clearance_focus_fallback_trigger": 1.0 if not merged_children else 0.0,
++                    "diagnostic_clearance_focus_pre_seconds": diagnostic_clearance_focus_pre,
++                    "diagnostic_clearance_focus_post_seconds": diagnostic_clearance_focus_post,
++                    "diagnostic_clearance_trigger_start_offset_seconds": diagnostic_clearance_trigger_start_offset,
++                })
++
++        # V15.0.4: enforce final tails after earlier compaction rules.
++        if (
++            candidate.accepted
++            and candidate.category in {"distribution", "goalkeeper_distribution"}
++            and float(candidate.score_breakdown.get("distribution_unreleased_control_tail_applied", 0.0)) > 0.0
++            and candidate.departure_speed <= distribution_unreleased_stationary_max_departure
++        ):
++            action_end = max(candidate.action_end or candidate.trigger_time, candidate.trigger_time)
++            desired_end = min(duration, action_end + distribution_unreleased_stationary_control_tail)
++            if desired_end > candidate.end:
++                candidate.end = desired_end
++                candidate.clip_boundary_reason = "distribution_unreleased_stationary_control_tail"
++                candidate.score_breakdown["distribution_unreleased_stationary_tail_applied"] = 1.0
++                candidate.score_breakdown["distribution_unreleased_stationary_tail_effective_end"] = candidate.end
++
++        if (
++            candidate.accepted
++            and candidate.category in {"distribution", "goalkeeper_distribution"}
++            and float(candidate.score_breakdown.get("distribution_strong_release_tail_applied", 0.0)) > 0.0
++        ):
++            release_base_end = float(candidate.score_breakdown.get("controlled_release_effective_clip_end", candidate.action_end or candidate.trigger_time))
++            desired_end = min(duration, release_base_end + distribution_strong_release_extra_tail)
++            if desired_end > candidate.end:
++                candidate.end = desired_end
++                candidate.clip_boundary_reason = "distribution_strong_release_tail"
++                candidate.score_breakdown["distribution_strong_release_extra_tail_seconds"] = distribution_strong_release_extra_tail
++                candidate.score_breakdown["distribution_strong_release_tail_effective_end"] = candidate.end
++
++        if (
++            candidate.accepted
++            and candidate.category == "catch_or_control"
++            and float(candidate.score_breakdown.get("catch_control_merged_core_minimum_tail_applied", 0.0)) > 0.0
++        ):
++            action_end = max(candidate.action_end or candidate.trigger_time, candidate.trigger_time)
++            desired_end = min(duration, action_end + catch_control_merged_core_minimum_tail)
++            if desired_end > candidate.end:
++                candidate.end = desired_end
++                candidate.clip_boundary_reason = "merged_action_core_minimum_tail"
++                candidate.score_breakdown["catch_control_merged_core_minimum_tail_seconds"] = catch_control_merged_core_minimum_tail
++                candidate.score_breakdown["catch_control_merged_core_minimum_tail_effective_end"] = candidate.end
+ 
+         # V15.0.1: sustained-pressure recovery can be accepted from a broad
+         # diagnostic merge window. Once accepted, keep the active trailing
+@@ -3498,8 +3578,20 @@ def clamp_clip_windows_to_sources(items: list[Candidate], manifest, clips_cfg: d
+                 if float(candidate.score_breakdown.get("distribution_unreleased_control_tail_applied", 0.0)) > 0.0:
+                     minimum_tail = max(
+                         minimum_tail,
+-                        float(clips_cfg.get("distribution_unreleased_control_tail_seconds", minimum_tail)),
++                        float(candidate.score_breakdown.get("distribution_unreleased_control_tail_seconds", clips_cfg.get("distribution_unreleased_control_tail_seconds", minimum_tail))),
++                    )
++                stationary_max_departure = max(0.0, float(clips_cfg.get("distribution_unreleased_stationary_max_departure_speed", 0.5)))
++                if (
++                    candidate.departure_speed <= stationary_max_departure
++                    and candidate.contact_frames >= 5
++                    and float(candidate.score_breakdown.get("recovery_continuation_valid", 0.0)) > 0.0
++                    and float(candidate.score_breakdown.get("controlled_release_detected", 0.0)) == 0.0
++                ):
++                    minimum_tail = max(
++                        minimum_tail,
++                        float(clips_cfg.get("distribution_unreleased_stationary_control_tail_seconds", minimum_tail)),
+                     )
++                    candidate.score_breakdown["distribution_cross_source_stationary_control_tail"] = 1.0
+                 desired_end = min(old_end, candidate.action_end + minimum_tail)
+                 if contiguous and desired_end > candidate.end:
+                     candidate.end = min(desired_end, next_source.global_end_seconds)
+diff --git a/tests/test_v15_0_4_stabilization.py b/tests/test_v15_0_4_stabilization.py
+new file mode 100644
+index 0000000..cfd2667
+--- /dev/null
++++ b/tests/test_v15_0_4_stabilization.py
+@@ -0,0 +1,84 @@
++from types import SimpleNamespace
++
++import pytest
++
++from goalkeeper_highlights.detection import clamp_clip_windows_to_sources, extend_and_chain_clip_windows
++from goalkeeper_highlights.models import Candidate
++
++
++def c(**kw):
++    base = dict(start=0.0, end=10.0, trigger_time=5.0, min_normalized_distance=0.2,
++                keeper_track_id=1, accepted=True, identity_confidence=0.75, ball_confidence=0.5,
++                contact_frames=4, event_score=0.5, action_start=4.0, action_end=6.0,
++                score_breakdown={}, keeper_label="Keeper #1")
++    base.update(kw)
++    return Candidate(**base)
++
++
++def test_clip11_stationary_distribution_keeps_longer_tail_across_contiguous_source():
++    x = c(candidate_id="clip-11", start=1561.36, end=1579.76, trigger_time=1565.36,
++          category="distribution", action_start=1565.36, action_end=1567.76, contact_frames=8,
++          departure_speed=0.0, score_breakdown={"recovery_continuation_valid": 1.0, "controlled_release_detected": 0.0})
++    cfg = {"distribution_minimum_tail_seconds": 2.5,
++           "distribution_unreleased_stationary_control_tail_seconds": 8.5,
++           "distribution_unreleased_stationary_max_departure_speed": 0.5}
++    manifest = SimpleNamespace(files=[SimpleNamespace(global_start_seconds=0.0, global_end_seconds=1568.16),
++                                      SimpleNamespace(global_start_seconds=1568.16, global_end_seconds=3036.0)])
++    clamp_clip_windows_to_sources([x], manifest, cfg)
++    assert x.end == pytest.approx(1576.26)
++    assert x.score_breakdown["distribution_cross_source_stationary_control_tail"] == 1.0
++
++
++def test_clip17_stationary_unreleased_control_gets_two_more_seconds():
++    x = c(candidate_id="clip-17", start=1948.56, end=1957.12, trigger_time=1952.56,
++          category="distribution", action_start=1952.56, action_end=1953.52, contact_frames=5,
++          departure_speed=0.0, score_breakdown={"controlled_release_detected": 0.0, "recovery_continuation_valid": 1.0})
++    cfg = {"interaction_validation": {"enabled": False}, "distribution_unreleased_control_tail_seconds": 6.5,
++           "distribution_unreleased_stationary_control_tail_seconds": 8.5,
++           "distribution_unreleased_stationary_max_departure_speed": 0.5}
++    result = extend_and_chain_clip_windows([x], 3036.0, cfg)[0]
++    assert result.end == pytest.approx(1962.02)
++
++
++def test_clip20_strong_release_tail_gets_two_more_seconds():
++    x = c(candidate_id="clip-20", start=2026.88, end=2041.04, trigger_time=2030.88,
++          category="distribution", action_start=2030.88, action_end=2037.04, contact_frames=35,
++          departure_speed=46.8, possession_duration=1.92, clip_end_reason="controlled_release",
++          merged_from=["raw-followup"], score_breakdown={"controlled_release_detected": 1.0,
++          "distribution_strong_release_tail_applied": 1.0, "controlled_release_effective_clip_end": 2041.04})
++    cfg = {"interaction_validation": {"enabled": False}, "distribution_compact_release_min_departure_speed": 3.0,
++           "distribution_compact_release_extra_tail_seconds": 4.5, "distribution_strong_release_extra_tail_seconds": 6.5}
++    result = extend_and_chain_clip_windows([x], 3036.0, cfg)[0]
++    assert result.end == pytest.approx(2047.54)
++
++
++def test_clip22_diagnostic_recovery_uses_trigger_fallback_without_absorbed_children():
++    x = c(candidate_id="diagnostic-recovery-0011", start=2144.0, end=2181.84, trigger_time=2168.0,
++          category="recovery_uncovered_activity", recovery_candidate=True, action_start=2148.0, action_end=2177.84,
++          contact_frames=8, merged_from=["diagnostic-recovery-0012", "diagnostic-recovery-0013", "diagnostic-recovery-0014", "raw-0031"])
++    cfg = {"interaction_validation": {"enabled": False}, "diagnostic_recovery_focus_pre_seconds": 2.0,
++           "diagnostic_recovery_focus_post_seconds": 4.0, "diagnostic_recovery_trigger_post_seconds": 6.0}
++    result = extend_and_chain_clip_windows([x], 3036.0, cfg)[0]
++    assert result.start == pytest.approx(2166.0)
++    assert result.end == pytest.approx(2174.0)
++
++
++def test_clip26_merged_control_gets_two_more_seconds():
++    x = c(candidate_id="clip-26", start=2704.36, end=2722.36, trigger_time=2708.88,
++          category="catch_or_control", action_start=2707.36, action_end=2720.8, contact_frames=93,
++          possession_duration=5.6, clip_boundary_reason="merged_action_core", merged_from=["a", "b"],
++          score_breakdown={"catch_control_merged_core_minimum_tail_applied": 1.0})
++    cfg = {"interaction_validation": {"enabled": False}, "catch_control_merged_core_minimum_tail_seconds": 4.5}
++    result = extend_and_chain_clip_windows([x], 3036.0, cfg)[0]
++    assert result.end == pytest.approx(2725.3)
++
++
++def test_clip28_clearance_uses_trigger_action_fallback_without_absorbed_children():
++    x = c(candidate_id="diagnostic-recovery-0019", start=2830.0, end=2875.0, trigger_time=2850.32,
++          category="keeper_clearance", recovery_candidate=True, action_start=2836.0, action_end=2866.0,
++          contact_frames=158, merged_from=["raw-0045", "raw-0046", "raw-0047", "raw-0048"])
++    cfg = {"interaction_validation": {"enabled": False}, "diagnostic_clearance_focus_pre_seconds": 1.0,
++           "diagnostic_clearance_focus_post_seconds": 2.0, "diagnostic_clearance_trigger_start_offset_seconds": 0.5}
++    result = extend_and_chain_clip_windows([x], 3036.0, cfg)[0]
++    assert result.start == pytest.approx(2850.82)
++    assert result.end == pytest.approx(2868.0)

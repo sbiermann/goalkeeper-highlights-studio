@@ -137,6 +137,24 @@ def create_debug_package(output: Path, candidates: list[Candidate], timings: dic
                          "next_debug_focus": "classification_or_merge" if overlaps else "keeper_or_ball_observation"})
     (debug_dir / "extended_recovery_analysis.json").write_text(json.dumps(extended, indent=2, ensure_ascii=False), encoding="utf-8")
 
+    # V16.0.2: decision-boundary trace, not just final persisted keeper track.
+    identity_trace = get_state("keeper_identity_trace", []) or []
+    (debug_dir / "keeper_identity_decision_trace.json").write_text(
+        json.dumps(identity_trace, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
+    with (debug_dir / "keeper_identity_decision_trace.csv").open("w", newline="", encoding="utf-8-sig") as handle:
+        fields = ["timestamp", "source_index", "frame_index", "person_count", "ball_count",
+                  "keeper_track_id", "stable_track_id", "identity_source", "identity_reason",
+                  "identity_confidence", "minimum_identity_confidence", "passed_event_gate",
+                  "ball_sent_to_engine", "nearest_ball_distance", "pending_track_id", "pending_count",
+                  "provisional_track_id", "provisional_ball_distance", "provisional_gate",
+                  "top_candidates", "emitted_candidates"]
+        writer = csv.DictWriter(handle, fieldnames=fields)
+        writer.writeheader()
+        for entry in identity_trace:
+            writer.writerow({key: json.dumps(entry[key], ensure_ascii=False) if isinstance(entry.get(key), list)
+                             else entry.get(key) for key in fields})
+
     timeline = store.keeper_identity_timeline() if hasattr(store, "keeper_identity_timeline") else []
     with (debug_dir / "keeper_identity_timeline.csv").open("w", newline="", encoding="utf-8-sig") as handle:
         fields = ["frame_index", "timestamp", "keeper_track_id", "person_count", "ball_count"]
@@ -186,6 +204,7 @@ Missed-save investigation order:
 4. raw_candidates.json -> validated_candidates.json -> merged_candidates.json -> final_candidates.json
 5. candidate_lifecycle.csv
 5. keeper_identity_timeline.csv and keeper_reid_events.json
+5a. keeper_identity_decision_trace.csv and .json (focused V16.0.2 decisions)
 6. ball_detection_gaps.json
 
 The package records every available candidate stage, logical keeper tracking changes,

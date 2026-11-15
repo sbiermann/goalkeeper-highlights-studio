@@ -78,11 +78,22 @@ keeper:
   minimum_identity_confidence: 0.45
   minimum_heuristic_score: 0.35
   reid_min_confidence: 0.62
+  # V16: never treat an unconfirmed/ambiguous new track as Keeper #1.
+  reid_new_track_min_margin: 0.06
+  reid_new_track_min_reference_similarity: 0.50
+  # Provisional observations need repeated identity evidence AND a nearby ball.
+  reid_provisional_min_frames: 2
+  reid_provisional_max_ball_distance: 1.15
+  reid_provisional_identity_confidence_cap: 0.58
   reid_position_scale: 4.0
   reid_confirmation_frames: 6
   reid_switch_cooldown_seconds: 1.5
   reid_keep_confidence: 0.50
   reid_switch_margin: 0.12
+  reid_pending_hysteresis_enabled: true
+  reid_pending_hysteresis_min_continuity: 0.80
+  reid_pending_hysteresis_min_rival_separation: 0.50
+  reid_pending_hysteresis_max_score_deficit: 0.025
   reid_reference_weight: 0.25
   reid_continuity_weight: 0.30
   reid_goal_area_weight: 0.25
@@ -117,6 +128,7 @@ clips:
     interaction: 8.0
     recovery_keeper_interaction: 7.0
   merge_gap_seconds: 2.0
+  max_weak_recovery_merge_action_span_seconds: 24.0
   dynamic_end_enabled: true
   continuation_gap_seconds: 12.0
   phase_merge_gap_seconds: 30.0
@@ -227,6 +239,10 @@ clips:
     minimum_ball_confidence: 0.25
     minimum_dynamic_signal: 0.12
   interaction_validation:
+    # Only reject distant, undeflected, low-identity diving-save detections.
+    diving_save_max_credible_distance: 0.60
+    diving_save_min_direction_change_when_distant: 0.04
+    diving_save_distant_min_identity_confidence: 0.75
     enabled: true
     extreme_contact_frames: 80
     suspicious_contact_frames: 12
@@ -386,6 +402,9 @@ event_engine:
 # Diagnostic-only analysis for finding missed goalkeeper saves.
 # It does not alter acceptance or classification decisions.
 diagnostics:
+  # V16.0.2 temporary focus points (seconds of combined video); set [] to disable.
+  keeper_identity_trace_centers: [288.40, 613.52, 772.00, 1301.20, 1318.48, 1965.68]
+  keeper_identity_trace_radius_seconds: 15.0
   enabled: true
   window_seconds: 2.0
   candidate_mask_seconds: 1.0

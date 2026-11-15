@@ -1,3 +1,49 @@
+## 0.16.6 (V16.0.6)
+
+- Revert the accelerated keeper re-identification cooldown introduced in V16.0.5 after the real-game run lost three previously accepted highlights.
+- Preserve the V16.0.5 distant diving-save validation that rejected the known false positive near 288 s.
+- Add a regression assertion that even strong re-identification evidence must respect the normal cooldown.
+- Keep all V16.0.4 appearance-reference handling, candidate merging and clip-boundary logic unchanged.
+
+## 0.16.5 (V16.0.5)
+
+- Require credible ball proximity or corroborated trajectory for low-confidence diving saves; prevent distant field-player motion from becoming a save.
+- Permit faster confirmed re-identification only after repeated strong reference, continuity and score evidence; preserve ambiguity and confirmation guards.
+- Keep sparse-ball recovery (1301 s) conservative: insufficient ball evidence is not automatically promoted to a highlight. Further detector-level work requires visual validation.
+- Preserve all V16.0.4 clip boundary rules and the confirmed 1327 s highlight.
+
+## 0.16.4 (V16.0.4)
+
+- Update appearance reference only after confirmed keeper re-identification (conservative, no change to provisional track acceptance).
+- Replace deprecated TOML license table with SPDX `Apache-2.0` expression.
+- Keep existing interaction-validation thresholds and clip boundaries unchanged pending real-game verification at 288, 613 and 1301 seconds.
+
+## 0.16.3 (V16.0.3)
+
+- Keep a pending goalkeeper track through brief near-ties only with strong appearance and continuity evidence; stable identity still requires confirmation.
+- Prevent weak non-possession recovery candidates from forming overlong action chains; leave genuine possession merges unchanged.
+- Add focused regression tests. Changes require real-match validation before release.
+
+## 0.16.3 (V16.0.2)
+
+- Add focused per-frame keeper identity decision tracing (confirmed/provisional/rejected, candidate scores, event-engine gating).
+- Export JSON and CSV traces in debug packages for match 162_0913; no changes to highlight acceptance or clip boundaries.
+
+## 0.16.1 (V16.0.1)
+
+- Preserve provisional keeper observations separately from confirmed ByteTrack identity.
+- Feed provisional tracks into event detection only after repeated evidence and close ball proximity.
+- Do not count provisional observations as re-identifications or mutate stable keeper identity.
+- Experimental: requires real-game comparison; false positives remain possible.
+
+## 0.16.0 (V16.0.0)
+
+- Fix: new ByteTrack identities are not exposed as keeper observations until confirmation frames have elapsed.
+- Reject ambiguous new-track matches and appearance mismatches; keep established keeper tracks stable.
+- Configurable re-identification margin and reference similarity; four regression tests.
+- Conservative identity-only first pass; no event, acceptance or clip-boundary heuristics changed.
+- Requires validation against new match videos; does not guarantee recovery of previously rejected events.
+
 ## 0.15.4 (V15.0.4)
 
 - Longer stationary keeper-control tails, including across contiguous source-file boundaries.

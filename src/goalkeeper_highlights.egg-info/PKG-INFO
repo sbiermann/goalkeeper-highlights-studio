@@ -1,8 +1,8 @@
 Metadata-Version: 2.4
 Name: goalkeeper-highlights
-Version: 0.15.4
+Version: 0.16.6
 Summary: Open-source goalkeeper video analysis with YOLO, ByteTrack, Qwen and FFmpeg
-License: Apache-2.0
+License-Expression: Apache-2.0
 Requires-Python: <3.13,>=3.11
 Description-Content-Type: text/markdown
 License-File: LICENSE
@@ -28,7 +28,7 @@ Dynamic: license-file
 
 # Goalkeeper Highlights Studio
 
-**Version 0.15.4 (V15.0.4)**
+**Version 0.16.6 (V16.0.6)**
 
 Lokale CLI-Anwendung zur automatischen Erkennung und Erstellung von Torwart-Highlights aus Fußballvideos. Die Pipeline kombiniert YOLO11 (Ultralytics), ByteTrack, eine zeitbasierte Ereignislogik, SQLite, FFmpeg und optional Qwen-Vision-Modelle.
 
@@ -268,3 +268,13 @@ Geplante Verbesserungen umfassen unter anderem:
 
 ---
 *Weitere Informationen finden Sie in den Dateien `AGENTS.md` (Entwicklerrichtlinien) und `CHANGELOG.md`.*
+
+### V16.0.2 keeper identity diagnostics
+
+The debug package contains `debug/keeper_identity_decision_trace.csv` and `.json`.
+The `diagnostics.keeper_identity_trace_centers` setting targets match 162_0913;
+set it to `[]` after investigation to avoid unnecessary tracing on other matches.
+
+### V16.0.3 safeguards
+
+Pending re-ID hysteresis requires appearance and spatial continuity; it does not bypass confirmation. The weak recovery merge span guard applies only to non-possession recovery chains. Both are configurable.

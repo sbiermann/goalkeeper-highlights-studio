@@ -1,0 +1,318 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index df5a80a..251b33f 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,3 +1,8 @@
++## 0.16.2 (V16.0.2)
++
++- Add focused per-frame keeper identity decision tracing (confirmed/provisional/rejected, candidate scores, event-engine gating).
++- Export JSON and CSV traces in debug packages for match 162_0913; no changes to highlight acceptance or clip boundaries.
++
+ ## 0.16.1 (V16.0.1)
+ 
+ - Preserve provisional keeper observations separately from confirmed ByteTrack identity.
+diff --git a/README.md b/README.md
+index 3d426ad..b662520 100644
+--- a/README.md
++++ b/README.md
+@@ -1,6 +1,6 @@
+ # Goalkeeper Highlights Studio
+ 
+-**Version 0.16.1 (V16.0.1)**
++**Version 0.16.2 (V16.0.2)**
+ 
+ Lokale CLI-Anwendung zur automatischen Erkennung und Erstellung von Torwart-Highlights aus Fußballvideos. Die Pipeline kombiniert YOLO11 (Ultralytics), ByteTrack, eine zeitbasierte Ereignislogik, SQLite, FFmpeg und optional Qwen-Vision-Modelle.
+ 
+@@ -240,3 +240,9 @@ Geplante Verbesserungen umfassen unter anderem:
+ 
+ ---
+ *Weitere Informationen finden Sie in den Dateien `AGENTS.md` (Entwicklerrichtlinien) und `CHANGELOG.md`.*
++
++### V16.0.2 keeper identity diagnostics
++
++The debug package contains `debug/keeper_identity_decision_trace.csv` and `.json`.
++The `diagnostics.keeper_identity_trace_centers` setting targets match 162_0913;
++set it to `[]` after investigation to avoid unnecessary tracing on other matches.
+diff --git a/ROADMAP.md b/ROADMAP.md
+index 3b105e0..1db20c8 100644
+--- a/ROADMAP.md
++++ b/ROADMAP.md
+@@ -1,4 +1,4 @@
+-Current release: 0.16.1 (V16.0.1), first conservative keeper re-identification hardening. Pending real-game validation for clips 003, 010, 018 and 020; next steps: appearance/track diagnostics and event recovery, then action-aware clip boundaries.
++Current release: 0.16.2 (V16.0.2), first conservative keeper re-identification hardening. Pending real-game validation for clips 003, 010, 018 and 020; next steps: appearance/track diagnostics and event recovery, then action-aware clip boundaries.
+ 
+ 
+ # Roadmap
+diff --git a/config/default.yaml b/config/default.yaml
+index edacc6f..a99d8c7 100644
+--- a/config/default.yaml
++++ b/config/default.yaml
+@@ -393,6 +393,9 @@ event_engine:
+ # Diagnostic-only analysis for finding missed goalkeeper saves.
+ # It does not alter acceptance or classification decisions.
+ diagnostics:
++  # V16.0.2 temporary focus points (seconds of combined video); set [] to disable.
++  keeper_identity_trace_centers: [288.40, 613.52, 772.00, 1301.20, 1318.48, 1965.68]
++  keeper_identity_trace_radius_seconds: 15.0
+   enabled: true
+   window_seconds: 2.0
+   candidate_mask_seconds: 1.0
+diff --git a/pyproject.toml b/pyproject.toml
+index 5b297b9..1133fd4 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
+ 
+ [project]
+ name = "goalkeeper-highlights"
+-version = "0.16.1"
++version = "0.16.2"
+ description = "Open-source goalkeeper video analysis with YOLO, ByteTrack, Qwen and FFmpeg"
+ readme = "README.md"
+ requires-python = ">=3.11,<3.13"
+diff --git a/src/goalkeeper_highlights/__init__.py b/src/goalkeeper_highlights/__init__.py
+index 6c8d9be..21e0c94 100644
+--- a/src/goalkeeper_highlights/__init__.py
++++ b/src/goalkeeper_highlights/__init__.py
+@@ -1,3 +1,3 @@
+ import os
+ os.environ["OPENCV_FFMPEG_READ_ATTEMPTS"] = os.environ.get("GOALKEEPER_OPENCV_READ_ATTEMPTS", "65536")
+-__version__ = "0.16.0"
++__version__ = "0.16.2"
+diff --git a/src/goalkeeper_highlights/default.yaml b/src/goalkeeper_highlights/default.yaml
+index 6f3e5a7..a2c12b9 100644
+--- a/src/goalkeeper_highlights/default.yaml
++++ b/src/goalkeeper_highlights/default.yaml
+@@ -393,6 +393,9 @@ event_engine:
+ # Diagnostic-only analysis for finding missed goalkeeper saves.
+ # It does not alter acceptance or classification decisions.
+ diagnostics:
++  # V16.0.2 temporary focus points (seconds of combined video); set [] to disable.
++  keeper_identity_trace_centers: [288.40, 613.52, 772.00, 1301.20, 1318.48, 1965.68]
++  keeper_identity_trace_radius_seconds: 15.0
+   enabled: true
+   window_seconds: 2.0
+   candidate_mask_seconds: 1.0
+diff --git a/src/goalkeeper_highlights/detection.py b/src/goalkeeper_highlights/detection.py
+index 27384e5..059cfa4 100644
+--- a/src/goalkeeper_highlights/detection.py
++++ b/src/goalkeeper_highlights/detection.py
+@@ -3739,6 +3739,7 @@ class KeeperIdentity:
+         self.pending_track_id: int | None = None
+         self.pending_count = 0
+         self.provisional_match: KeeperMatch | None = None
++        self.last_ranked_candidates: list[dict[str, float | int | None]] = []
+         self.last_switch_timestamp = -999.0
+         self.stable_identity_id = 1
+         # Never turn an unconfirmed candidate into a goalkeeper observation.
+@@ -3795,9 +3796,17 @@ class KeeperIdentity:
+     def match(self, frame: np.ndarray, persons: list[Box], timestamp: float) -> KeeperMatch | None:
+         self.provisional_match = None
+         if not persons:
++            self.last_ranked_candidates = []
++            self.last_match_reason = "no_persons"
+             self.pending_track_id, self.pending_count = None, 0
+             return None
+         scored = self._score_all(frame, persons)
++        # Snapshot scores for focused diagnostics. Does not affect matching.
++        self.last_ranked_candidates = [
++            {"track_id": item[1].track_id, "score": round(float(item[0]), 5),
++             **{key: round(float(value), 5) for key, value in item[2].items()}}
++            for item in scored[:3]
++        ]
+         score, best, components = scored[0]
+         exact = next((item for item in scored if self.track_id is not None and item[1].track_id == self.track_id), None)
+         # Keep the exact track if it remains plausible and is not clearly beaten.
+@@ -3860,6 +3869,7 @@ class KeeperIdentity:
+         self.pending_track_id = None
+         self.pending_count = 0
+         self.provisional_match = None
++        self.last_ranked_candidates = []
+         self.last_switch_timestamp = -999.0
+         self.last_match_reason = "new_source"
+ 
+@@ -4277,6 +4287,11 @@ def detect(video, duration: float, config: dict, store=None, progress_callback:
+     event_engine = GoalkeeperEventEngine(event_cfg, clips, duration, decoder.width, decoder.height)
+     current_source_index: int | None = None
+     source_stats: dict[int, dict[str, Any]] = {}
++    # Diagnostic-only: targeted frames near known failures; no classifier changes.
++    trace_cfg = config.get("diagnostics", {}) or {}
++    trace_centers = [float(value) for value in trace_cfg.get("keeper_identity_trace_centers", [])]
++    trace_radius = max(0.0, float(trace_cfg.get("keeper_identity_trace_radius_seconds", 12.0)))
++    identity_trace: list[dict[str, Any]] = []
+     benchmark_start = max(0.0, float(runtime.get("benchmark_start_seconds", 0.0)))
+     benchmark_duration = max(0.0, float(runtime.get("benchmark_duration_seconds", 0.0)))
+     benchmark_end = min(duration, benchmark_start + benchmark_duration) if benchmark_duration > 0 else duration
+@@ -4409,6 +4424,9 @@ def detect(video, duration: float, config: dict, store=None, progress_callback:
+                 source_bucket["ball_frames"] += 1
+             keeper: Box | None = None
+             identity_confidence = 0.0
++            identity_source = "none"
++            provisional_distance = None
++            provisional_gate = "not_available"
+ 
+             if identity is not None:
+                 keeper_identity_started = time.perf_counter()
+@@ -4420,14 +4438,19 @@ def detect(video, duration: float, config: dict, store=None, progress_callback:
+                     # it into KeeperIdentity or the Re-ID counter here.
+                     provisional = identity.provisional_match
+                     proximity = min(normalized_distance(ball, provisional.box) for ball in balls)
++                    provisional_distance = float(proximity)
++                    provisional_gate = "too_far"
+                     if proximity <= float(keeper_cfg.get("reid_provisional_max_ball_distance", 1.15)):
+                         keeper = provisional.box
++                        identity_source = "provisional"
++                        provisional_gate = "passed"
+                         identity_confidence = min(
+                             provisional.confidence,
+                             float(keeper_cfg.get("reid_provisional_identity_confidence_cap", 0.58)),
+                         )
+                         source_bucket["keeper_provisional_ball_frames"] = source_bucket.get("keeper_provisional_ball_frames", 0) + 1
+                 if match is not None:
++                    identity_source = "confirmed"
+                     keeper, identity_confidence = match.box, match.confidence
+                     if match.reidentified:
+                         reid_count += 1
+@@ -4535,6 +4558,37 @@ def detect(video, duration: float, config: dict, store=None, progress_callback:
+             )
+             event_engine_ms = (time.perf_counter() - event_engine_started) * 1000.0
+             candidates.extend(emitted)
++            if trace_centers and any(abs(decoded.timestamp - center) <= trace_radius for center in trace_centers):
++                trace_reason = identity.last_match_reason if identity is not None else "bootstrap_pending"
++                pending = identity.provisional_match if identity is not None else None
++                if pending is not None and provisional_gate == "not_available":
++                    provisional_gate = "no_ball"
++                effective = keeper is not None and identity_confidence >= minimum_identity_confidence
++                identity_trace.append({
++                    "timestamp": round(float(decoded.timestamp), 4),
++                    "source_index": int(decoded.source_index),
++                    "frame_index": int(decoded.frame_index),
++                    "person_count": len(persons), "ball_count": len(balls),
++                    "keeper_track_id": keeper.track_id if keeper else None,
++                    "stable_track_id": identity.track_id if identity is not None else None,
++                    "identity_source": identity_source,
++                    "identity_reason": trace_reason,
++                    "identity_confidence": round(float(identity_confidence), 5),
++                    "minimum_identity_confidence": minimum_identity_confidence,
++                    "passed_event_gate": effective,
++                    "ball_sent_to_engine": bool(effective and closest_ball is not None),
++                    "nearest_ball_distance": round(float(normalized_distance(closest_ball, keeper)), 5) if closest_ball is not None and keeper is not None else None,
++                    "pending_track_id": identity.pending_track_id if identity is not None else None,
++                    "pending_count": identity.pending_count if identity is not None else 0,
++                    "provisional_track_id": pending.box.track_id if pending is not None else None,
++                    "provisional_ball_distance": round(provisional_distance, 5) if provisional_distance is not None else None,
++                    "provisional_gate": provisional_gate,
++                    "top_candidates": identity.last_ranked_candidates if identity is not None else [],
++                    "emitted_candidates": [
++                        {"trigger_time": round(float(c.trigger_time), 4), "category": c.category}
++                        for c in emitted
++                    ],
++                })
+             source_bucket["raw_candidates_created"] += len(emitted)
+             if keeper is not None and identity_confidence >= minimum_identity_confidence:
+                 source_bucket["keeper_frames"] += 1
+@@ -4713,6 +4767,8 @@ def detect(video, duration: float, config: dict, store=None, progress_callback:
+         store.set_state("keeper_detection", bootstrap_result)
+         ordered_source_stats = [source_stats[key] for key in sorted(source_stats)]
+         store.set_state("source_diagnostics", ordered_source_stats)
++        if trace_centers:
++            store.set_state("keeper_identity_trace", identity_trace)
+     if reid_count:
+         if verbose_console:
+             print(f"Keeper tracking summary: Keeper #1 re-identified {reid_count}x, median confidence {bootstrap_result.get('median_tracking_confidence', 0.0):.2f}")
+diff --git a/src/goalkeeper_highlights/diagnostics.py b/src/goalkeeper_highlights/diagnostics.py
+index 9854a98..2f8f0ae 100644
+--- a/src/goalkeeper_highlights/diagnostics.py
++++ b/src/goalkeeper_highlights/diagnostics.py
+@@ -137,6 +137,24 @@ def create_debug_package(output: Path, candidates: list[Candidate], timings: dic
+                          "next_debug_focus": "classification_or_merge" if overlaps else "keeper_or_ball_observation"})
+     (debug_dir / "extended_recovery_analysis.json").write_text(json.dumps(extended, indent=2, ensure_ascii=False), encoding="utf-8")
+ 
++    # V16.0.2: decision-boundary trace, not just final persisted keeper track.
++    identity_trace = get_state("keeper_identity_trace", []) or []
++    (debug_dir / "keeper_identity_decision_trace.json").write_text(
++        json.dumps(identity_trace, indent=2, ensure_ascii=False), encoding="utf-8"
++    )
++    with (debug_dir / "keeper_identity_decision_trace.csv").open("w", newline="", encoding="utf-8-sig") as handle:
++        fields = ["timestamp", "source_index", "frame_index", "person_count", "ball_count",
++                  "keeper_track_id", "stable_track_id", "identity_source", "identity_reason",
++                  "identity_confidence", "minimum_identity_confidence", "passed_event_gate",
++                  "ball_sent_to_engine", "nearest_ball_distance", "pending_track_id", "pending_count",
++                  "provisional_track_id", "provisional_ball_distance", "provisional_gate",
++                  "top_candidates", "emitted_candidates"]
++        writer = csv.DictWriter(handle, fieldnames=fields)
++        writer.writeheader()
++        for entry in identity_trace:
++            writer.writerow({key: json.dumps(entry[key], ensure_ascii=False) if isinstance(entry.get(key), list)
++                             else entry.get(key) for key in fields})
++
+     timeline = store.keeper_identity_timeline() if hasattr(store, "keeper_identity_timeline") else []
+     with (debug_dir / "keeper_identity_timeline.csv").open("w", newline="", encoding="utf-8-sig") as handle:
+         fields = ["frame_index", "timestamp", "keeper_track_id", "person_count", "ball_count"]
+@@ -186,6 +204,7 @@ Missed-save investigation order:
+ 4. raw_candidates.json -> validated_candidates.json -> merged_candidates.json -> final_candidates.json
+ 5. candidate_lifecycle.csv
+ 5. keeper_identity_timeline.csv and keeper_reid_events.json
++5a. keeper_identity_decision_trace.csv and .json (focused V16.0.2 decisions)
+ 6. ball_detection_gaps.json
+ 
+ The package records every available candidate stage, logical keeper tracking changes,
+diff --git a/tests/test_v16_0_2_identity_trace.py b/tests/test_v16_0_2_identity_trace.py
+new file mode 100644
+index 0000000..e79af88
+--- /dev/null
++++ b/tests/test_v16_0_2_identity_trace.py
+@@ -0,0 +1,53 @@
++import csv
++import json
++from pathlib import Path
++
++import numpy as np
++
++from goalkeeper_highlights.detection import Box, KeeperIdentity, PERSON_CLASS
++from goalkeeper_highlights.diagnostics import create_debug_package
++
++
++def test_identity_rankings_include_score_components_without_changing_match():
++    frame = np.full((80, 160, 3), 100, dtype=np.uint8)
++    initial = Box(10., 10., 22., 45., 0.9, PERSON_CLASS, 1)
++    keeper = KeeperIdentity(frame, initial, {}, 160, 80)
++    result = keeper.match(frame, [initial], 1.0)
++    assert result is not None and result.box.track_id == 1
++    assert keeper.last_ranked_candidates[0]['track_id'] == 1
++    assert 'reference_colour' in keeper.last_ranked_candidates[0]
++    assert keeper.match(frame, [], 2.0) is None
++    assert keeper.last_ranked_candidates == []
++    assert keeper.last_match_reason == 'no_persons'
++
++
++class FakeStore:
++    def checkpoint(self):
++        pass
++
++    def get_state(self, key, default=None):
++        if key == 'keeper_identity_trace':
++            return [{'timestamp': 613.52, 'identity_source': 'provisional',
++                     'top_candidates': [{'track_id': 7, 'score': 0.7}],
++                     'emitted_candidates': []}]
++        return default
++
++    def keeper_identity_timeline(self):
++        return []
++
++    def ball_detection_gaps(self):
++        return []
++
++    def recovery_observations(self):
++        return []
++
++
++def test_debug_export_includes_identity_decision_trace(tmp_path):
++    create_debug_package(tmp_path, [], {}, {}, {}, FakeStore())
++    output = tmp_path / 'debug'
++    payload = json.loads((output / 'keeper_identity_decision_trace.json').read_text(encoding='utf-8'))
++    assert payload[0]['top_candidates'][0]['track_id'] == 7
++    with (output / 'keeper_identity_decision_trace.csv').open(encoding='utf-8-sig', newline='') as handle:
++        rows = list(csv.DictReader(handle))
++    assert rows[0]['identity_source'] == 'provisional'
++    assert json.loads(rows[0]['top_candidates'])[0]['score'] == 0.7

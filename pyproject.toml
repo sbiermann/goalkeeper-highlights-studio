@@ -4,11 +4,11 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "goalkeeper-highlights"
-version = "0.15.4"
+version = "0.16.6"
 description = "Open-source goalkeeper video analysis with YOLO, ByteTrack, Qwen and FFmpeg"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
-license = {text = "Apache-2.0"}
+license = "Apache-2.0"
 dependencies = [
   "ultralytics>=8.4.0",
   "opencv-python>=4.10",

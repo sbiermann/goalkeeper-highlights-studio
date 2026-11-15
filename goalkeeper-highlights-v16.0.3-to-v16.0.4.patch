@@ -1,0 +1,117 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 687454d..1c70a15 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,3 +1,9 @@
++## 0.16.4 (V16.0.4)
++
++- Update appearance reference only after confirmed keeper re-identification (conservative, no change to provisional track acceptance).
++- Replace deprecated TOML license table with SPDX `Apache-2.0` expression.
++- Keep existing interaction-validation thresholds and clip boundaries unchanged pending real-game verification at 288, 613 and 1301 seconds.
++
+ ## 0.16.3 (V16.0.3)
+ 
+ - Keep a pending goalkeeper track through brief near-ties only with strong appearance and continuity evidence; stable identity still requires confirmation.
+diff --git a/README.md b/README.md
+index 50a63e8..10276d3 100644
+--- a/README.md
++++ b/README.md
+@@ -1,6 +1,6 @@
+ # Goalkeeper Highlights Studio
+ 
+-**Version 0.16.3 (V16.0.2)**
++**Version 0.16.4 (V16.0.4)**
+ 
+ Lokale CLI-Anwendung zur automatischen Erkennung und Erstellung von Torwart-Highlights aus Fußballvideos. Die Pipeline kombiniert YOLO11 (Ultralytics), ByteTrack, eine zeitbasierte Ereignislogik, SQLite, FFmpeg und optional Qwen-Vision-Modelle.
+ 
+diff --git a/ROADMAP.md b/ROADMAP.md
+index 0d83366..f14c918 100644
+--- a/ROADMAP.md
++++ b/ROADMAP.md
+@@ -1,4 +1,4 @@
+-Current release: 0.16.3 (V16.0.2), first conservative keeper re-identification hardening. Pending real-game validation for clips 003, 010, 018 and 020; next steps: appearance/track diagnostics and event recovery, then action-aware clip boundaries.
++Current release: 0.16.4 (V16.0.4), first conservative keeper re-identification hardening. Pending real-game validation for clips 003, 010, 018 and 020; next steps: appearance/track diagnostics and event recovery, then action-aware clip boundaries.
+ 
+ 
+ # Roadmap
+diff --git a/pyproject.toml b/pyproject.toml
+index b84eb09..8247bfe 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -4,11 +4,11 @@ build-backend = "setuptools.build_meta"
+ 
+ [project]
+ name = "goalkeeper-highlights"
+-version = "0.16.3"
++version = "0.16.4"
+ description = "Open-source goalkeeper video analysis with YOLO, ByteTrack, Qwen and FFmpeg"
+ readme = "README.md"
+ requires-python = ">=3.11,<3.13"
+-license = {text = "Apache-2.0"}
++license = "Apache-2.0"
+ dependencies = [
+   "ultralytics>=8.4.0",
+   "opencv-python>=4.10",
+diff --git a/src/goalkeeper_highlights/__init__.py b/src/goalkeeper_highlights/__init__.py
+index cd6699d..35f118a 100644
+--- a/src/goalkeeper_highlights/__init__.py
++++ b/src/goalkeeper_highlights/__init__.py
+@@ -1,3 +1,3 @@
+ import os
+ os.environ["OPENCV_FFMPEG_READ_ATTEMPTS"] = os.environ.get("GOALKEEPER_OPENCV_READ_ATTEMPTS", "65536")
+-__version__ = "0.16.3"
++__version__ = "0.16.4"
+diff --git a/src/goalkeeper_highlights/detection.py b/src/goalkeeper_highlights/detection.py
+index 3921c3d..a3e632d 100644
+--- a/src/goalkeeper_highlights/detection.py
++++ b/src/goalkeeper_highlights/detection.py
+@@ -3893,6 +3893,16 @@ class KeeperIdentity:
+             old_track = self.track_id
+             self.track_id, self.last_box = best.track_id, best
+             self.last_seen_timestamp, self.last_switch_timestamp = timestamp, timestamp
++            # V16.0.4: the appearance reference must follow a *confirmed* handover.
++            # Otherwise it stays tied to the initial camera view, and genuine
++            # keeper tracks can progressively fail the reference-colour gate.
++            # Never update it from a pending or rejected player.
++            current_hist = _appearance_histogram(frame, best)
++            if current_hist is not None and best.confidence >= 0.55:
++                if self.reference_hist is None:
++                    self.reference_hist = current_hist
++                else:
++                    self.reference_hist = cv2.addWeighted(self.reference_hist, .90, current_hist, .10, 0)
+             self.pending_track_id, self.pending_count = None, 0
+             self.last_match_reason = "confirmed_reidentification"
+             return KeeperMatch(best, score, old_track != best.track_id)
+diff --git a/tests/test_v16_0_4_reference.py b/tests/test_v16_0_4_reference.py
+new file mode 100644
+index 0000000..5aabe42
+--- /dev/null
++++ b/tests/test_v16_0_4_reference.py
+@@ -0,0 +1,27 @@
++import numpy as np
++from goalkeeper_highlights.detection import Box, KeeperIdentity, PERSON_CLASS
++
++
++def test_reference_updates_only_after_confirmed_handover(monkeypatch):
++    frame = np.zeros((80, 160, 3), dtype=np.uint8)
++    old = Box(10., 10., 22., 45., .9, PERSON_CLASS, 1)
++    new = Box(40., 10., 52., 45., .9, PERSON_CLASS, 2)
++    identity = KeeperIdentity(frame, old, {"reid_confirmation_frames": 2, "reid_new_track_min_margin": 0.0}, 160, 80)
++    initial = np.zeros((8, 8), dtype=np.float32)
++    current = np.ones((8, 8), dtype=np.float32)
++    identity.reference_hist = initial.copy()
++    monkeypatch.setattr(identity, "_score_all", lambda *_: [(0.9, new, {"reference_colour": .9, "continuity": .9})])
++    monkeypatch.setattr("goalkeeper_highlights.detection._appearance_histogram", lambda *_: current.copy())
++    assert identity.match(frame, [new], 1.0) is None
++    assert np.array_equal(identity.reference_hist, initial)
++    result = identity.match(frame, [new], 2.0)
++    assert result is not None and result.reidentified
++    assert np.allclose(identity.reference_hist, .1)
++
++
++def test_spdx_license_metadata():
++    from pathlib import Path
++    import tomllib
++    project = tomllib.loads((Path(__file__).resolve().parents[1] / "pyproject.toml").read_text())["project"]
++    assert project["license"] == "Apache-2.0"
++    assert project["version"] == "0.16.4"

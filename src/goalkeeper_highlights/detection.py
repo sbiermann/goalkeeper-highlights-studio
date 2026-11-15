@@ -633,7 +633,7 @@ def normalized_distance(ball: Box, keeper: Box) -> float:
     return math.hypot(dx, dy) / keeper.diagonal
 
 
-def merge_candidates(items: list[Candidate], gap: float, duration: float) -> list[Candidate]:
+def merge_candidates(items: list[Candidate], gap: float, duration: float, *, max_weak_recovery_action_span: float = 24.0) -> list[Candidate]:
     if not items:
         return []
     ordered = sorted(items, key=lambda c: c.start)
@@ -661,9 +661,29 @@ def merge_candidates(items: list[Candidate], gap: float, duration: float) -> lis
             (current.possession_duration > 0.5 and candidate.possession_duration > 0.5 and time_gap < 1.0)
         )
         
-        # v0.13.10: Merge if same keeper, within gap, and possession flow
-        # If gap is very small (<0.5s), we merge even without explicit possession flow
-        if same_keeper and time_gap <= effective_gap and (has_possession_flow or time_gap < 0.5):
+        # V16.0.3: Do not chain many short, non-possession recovery signals into
+        # a long artificial action. Such a merged window may later be rejected
+        # as static contact, hiding otherwise independent candidates. Genuine
+        # possession sequences and normal (non-recovery) merges are unchanged.
+        action_start = min(current.action_start or current.trigger_time, candidate.action_start or candidate.trigger_time)
+        action_end = max(current.action_end or current.trigger_time, candidate.action_end or candidate.trigger_time)
+        weak_recovery_chain = (
+            (current.recovery_candidate or candidate.recovery_candidate)
+            and current.possession_duration < 0.5
+            and candidate.possession_duration < 0.5
+            and not has_possession_flow
+        )
+        weak_recovery_span_guard = (
+            max_weak_recovery_action_span > 0.0
+            and weak_recovery_chain
+            and action_end - action_start > max_weak_recovery_action_span
+        )
+        if weak_recovery_span_guard:
+            candidate.score_breakdown["weak_recovery_action_span_split_guard"] = 1.0
+            candidate.score_breakdown["weak_recovery_proposed_action_span"] = action_end - action_start
+
+        # v0.13.10: Merge if same keeper, within gap, and possession flow.
+        if same_keeper and not weak_recovery_span_guard and time_gap <= effective_gap and (has_possession_flow or time_gap < 0.5):
             # print(f"[DEBUG_LOG] CONDITION MET: time_gap={time_gap} <= {effective_gap}")
             current.end = min(duration, max(current.end, candidate.end))
             current.action_start = min(current.action_start or current.trigger_time, candidate.action_start or candidate.trigger_time)
@@ -963,6 +983,28 @@ def _has_real_keeper_interaction(candidate: Candidate, clips_cfg: dict[str, Any]
         else:
             candidate.accepted = False
             candidate.rejection_reason = "insufficient_interaction_dynamics"
+            candidate.score_breakdown["interaction_validation"] = -1.0
+            return False
+
+    # V16.0.5: A supposed diving save with the ball far from the keeper and
+    # virtually no trajectory deflection is not a demonstrated save. A fast
+    # departing ball alone can be a pass by a similarly dressed field player.
+    # This guard is deliberately limited to diving_save; valid close-contact
+    # saves and other categories keep their existing validation paths.
+    if candidate.category == "diving_save":
+        distant = candidate.min_normalized_distance > float(
+            validation.get("diving_save_max_credible_distance", 0.60)
+        )
+        no_deflection = candidate.direction_change < float(
+            validation.get("diving_save_min_direction_change_when_distant", 0.04)
+        )
+        weak_identity = candidate.identity_confidence < float(
+            validation.get("diving_save_distant_min_identity_confidence", 0.75)
+        )
+        if distant and no_deflection and weak_identity:
+            candidate.accepted = False
+            candidate.rejection_reason = "unverified_distant_diving_save"
+            candidate.score_breakdown["diving_save_distant_contact_guard"] = 1.0
             candidate.score_breakdown["interaction_validation"] = -1.0
             return False
 
@@ -3738,8 +3780,12 @@ class KeeperIdentity:
         self.last_seen_timestamp = 0.0
         self.pending_track_id: int | None = None
         self.pending_count = 0
+        self.provisional_match: KeeperMatch | None = None
+        self.last_ranked_candidates: list[dict[str, float | int | None]] = []
         self.last_switch_timestamp = -999.0
         self.stable_identity_id = 1
+        # Never turn an unconfirmed candidate into a goalkeeper observation.
+        self.last_match_reason = "initial"
 
     def _rect_score(self, box: Box, rect: list[float]) -> float:
         x1, y1, x2, y2 = rect
@@ -3790,9 +3836,19 @@ class KeeperIdentity:
         return sorted(scored, key=lambda item: item[0], reverse=True)
 
     def match(self, frame: np.ndarray, persons: list[Box], timestamp: float) -> KeeperMatch | None:
+        self.provisional_match = None
         if not persons:
+            self.last_ranked_candidates = []
+            self.last_match_reason = "no_persons"
+            self.pending_track_id, self.pending_count = None, 0
             return None
         scored = self._score_all(frame, persons)
+        # Snapshot scores for focused diagnostics. Does not affect matching.
+        self.last_ranked_candidates = [
+            {"track_id": item[1].track_id, "score": round(float(item[0]), 5),
+             **{key: round(float(value), 5) for key, value in item[2].items()}}
+            for item in scored[:3]
+        ]
         score, best, components = scored[0]
         exact = next((item for item in scored if self.track_id is not None and item[1].track_id == self.track_id), None)
         # Keep the exact track if it remains plausible and is not clearly beaten.
@@ -3805,9 +3861,48 @@ class KeeperIdentity:
                 current = _appearance_histogram(frame, exact_box)
                 if current is not None and exact_box.confidence >= 0.55:
                     self.reference_hist = current if self.reference_hist is None else cv2.addWeighted(self.reference_hist, .97, current, .03, 0)
+                self.pending_track_id, self.pending_count = None, 0
+                self.last_match_reason = "existing_track"
                 return KeeperMatch(exact_box, exact_score, False)
         if score < float(self.cfg.get("reid_min_confidence", 0.62)):
             self.pending_track_id, self.pending_count = None, 0
+            self.last_match_reason = "low_confidence"
+            return None
+        # V16.0.3: During a pending handover, a nearly tied alternate player
+        # must not reset the confirmation streak if the prior candidate is still
+        # visible and independently matches appearance AND continuity. Never
+        # accept the provisional candidate as a confirmed keeper here.
+        margin = float(self.cfg.get("reid_new_track_min_margin", 0.06))
+        if len(scored) > 1 and score - scored[1][0] < margin:
+            pending = next((item for item in scored if item[1].track_id == self.pending_track_id), None)
+            min_reference = float(self.cfg.get("reid_new_track_min_reference_similarity", 0.50))
+            min_continuity = float(self.cfg.get("reid_pending_hysteresis_min_continuity", 0.80))
+            max_deficit = float(self.cfg.get("reid_pending_hysteresis_max_score_deficit", 0.025))
+            # Identical/overlapping detections are not independent evidence.
+            # Keep the old ambiguity guard in that case (V16 regression).
+            rival_separation = (
+                math.hypot(best.center[0] - pending[1].center[0], best.center[1] - pending[1].center[1])
+                / max(pending[1].diagonal, 1.0)
+                if pending is not None else 0.0
+            )
+            if (bool(self.cfg.get("reid_pending_hysteresis_enabled", True))
+                    and pending is not None and self.pending_count > 0
+                    and rival_separation >= float(self.cfg.get("reid_pending_hysteresis_min_rival_separation", 0.50))
+                    and score - pending[0] <= max_deficit
+                    and pending[0] >= float(self.cfg.get("reid_min_confidence", 0.62))
+                    and pending[2]["reference_colour"] >= min_reference
+                    and pending[2]["continuity"] >= min_continuity):
+                score, best, components = pending
+                self.last_match_reason = "pending_hysteresis"
+            else:
+                self.pending_track_id, self.pending_count = None, 0
+                self.last_match_reason = "ambiguous_candidates"
+                return None
+        # Appearance must agree with the original keeper, rather than relying
+        # entirely on proximity or being the only player near the goal.
+        if components["reference_colour"] < float(self.cfg.get("reid_new_track_min_reference_similarity", 0.50)):
+            self.pending_track_id, self.pending_count = None, 0
+            self.last_match_reason = "appearance_mismatch"
             return None
         required = max(1, int(self.cfg.get("reid_confirmation_frames", 4)))
         cooldown = float(self.cfg.get("reid_switch_cooldown_seconds", .8))
@@ -3820,9 +3915,28 @@ class KeeperIdentity:
             old_track = self.track_id
             self.track_id, self.last_box = best.track_id, best
             self.last_seen_timestamp, self.last_switch_timestamp = timestamp, timestamp
+            # V16.0.4: the appearance reference must follow a *confirmed* handover.
+            # Otherwise it stays tied to the initial camera view, and genuine
+            # keeper tracks can progressively fail the reference-colour gate.
+            # Never update it from a pending or rejected player.
+            current_hist = _appearance_histogram(frame, best)
+            if current_hist is not None and best.confidence >= 0.55:
+                if self.reference_hist is None:
+                    self.reference_hist = current_hist
+                else:
+                    self.reference_hist = cv2.addWeighted(self.reference_hist, .90, current_hist, .10, 0)
             self.pending_track_id, self.pending_count = None, 0
+            self.last_match_reason = "confirmed_reidentification"
             return KeeperMatch(best, score, old_track != best.track_id)
-        return KeeperMatch(best, score*.9, False)
+        # Previously this returned `best` despite the pending identity not
+        # being confirmed. Its ball interactions could generate false events.
+        self.last_match_reason = "pending_confirmation"
+        # V16.0.1: retain the observation separately from the confirmed identity.
+        # The pipeline may use it for ball-interaction evidence, but it must not
+        # mutate the stable identity or count as a completed re-identification.
+        if self.pending_count >= max(1, int(self.cfg.get("reid_provisional_min_frames", 2))):
+            self.provisional_match = KeeperMatch(best, score, False)
+        return None
 
     def reset_tracking_state_for_new_source(self) -> None:
         """Reset source-local tracking continuity while keeping semantic identity."""
@@ -3830,7 +3944,10 @@ class KeeperIdentity:
         self.last_box = Box(0.0, 0.0, float(self.width), float(self.height), 1.0, PERSON_CLASS, None)
         self.pending_track_id = None
         self.pending_count = 0
+        self.provisional_match = None
+        self.last_ranked_candidates = []
         self.last_switch_timestamp = -999.0
+        self.last_match_reason = "new_source"
 
 def heuristic_score(distance: float, contact_frames: int, ball_confidence: float, identity_confidence: float, cfg: dict) -> float:
     threshold = max(float(cfg.get("distance_factor", 1.35)), 0.01)
@@ -4246,6 +4363,11 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
     event_engine = GoalkeeperEventEngine(event_cfg, clips, duration, decoder.width, decoder.height)
     current_source_index: int | None = None
     source_stats: dict[int, dict[str, Any]] = {}
+    # Diagnostic-only: targeted frames near known failures; no classifier changes.
+    trace_cfg = config.get("diagnostics", {}) or {}
+    trace_centers = [float(value) for value in trace_cfg.get("keeper_identity_trace_centers", [])]
+    trace_radius = max(0.0, float(trace_cfg.get("keeper_identity_trace_radius_seconds", 12.0)))
+    identity_trace: list[dict[str, Any]] = []
     benchmark_start = max(0.0, float(runtime.get("benchmark_start_seconds", 0.0)))
     benchmark_duration = max(0.0, float(runtime.get("benchmark_duration_seconds", 0.0)))
     benchmark_end = min(duration, benchmark_start + benchmark_duration) if benchmark_duration > 0 else duration
@@ -4378,12 +4500,33 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
                 source_bucket["ball_frames"] += 1
             keeper: Box | None = None
             identity_confidence = 0.0
+            identity_source = "none"
+            provisional_distance = None
+            provisional_gate = "not_available"
 
             if identity is not None:
                 keeper_identity_started = time.perf_counter()
                 match = identity.match(decoded.image, persons, decoded.timestamp)
                 keeper_identity_ms = (time.perf_counter() - keeper_identity_started) * 1000.0
+                if match is None and identity.provisional_match is not None and balls:
+                    # Only expose an unconfirmed track to event detection when
+                    # there is independent, close ball evidence. Never promote
+                    # it into KeeperIdentity or the Re-ID counter here.
+                    provisional = identity.provisional_match
+                    proximity = min(normalized_distance(ball, provisional.box) for ball in balls)
+                    provisional_distance = float(proximity)
+                    provisional_gate = "too_far"
+                    if proximity <= float(keeper_cfg.get("reid_provisional_max_ball_distance", 1.15)):
+                        keeper = provisional.box
+                        identity_source = "provisional"
+                        provisional_gate = "passed"
+                        identity_confidence = min(
+                            provisional.confidence,
+                            float(keeper_cfg.get("reid_provisional_identity_confidence_cap", 0.58)),
+                        )
+                        source_bucket["keeper_provisional_ball_frames"] = source_bucket.get("keeper_provisional_ball_frames", 0) + 1
                 if match is not None:
+                    identity_source = "confirmed"
                     keeper, identity_confidence = match.box, match.confidence
                     if match.reidentified:
                         reid_count += 1
@@ -4491,6 +4634,37 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
             )
             event_engine_ms = (time.perf_counter() - event_engine_started) * 1000.0
             candidates.extend(emitted)
+            if trace_centers and any(abs(decoded.timestamp - center) <= trace_radius for center in trace_centers):
+                trace_reason = identity.last_match_reason if identity is not None else "bootstrap_pending"
+                pending = identity.provisional_match if identity is not None else None
+                if pending is not None and provisional_gate == "not_available":
+                    provisional_gate = "no_ball"
+                effective = keeper is not None and identity_confidence >= minimum_identity_confidence
+                identity_trace.append({
+                    "timestamp": round(float(decoded.timestamp), 4),
+                    "source_index": int(decoded.source_index),
+                    "frame_index": int(decoded.frame_index),
+                    "person_count": len(persons), "ball_count": len(balls),
+                    "keeper_track_id": keeper.track_id if keeper else None,
+                    "stable_track_id": identity.track_id if identity is not None else None,
+                    "identity_source": identity_source,
+                    "identity_reason": trace_reason,
+                    "identity_confidence": round(float(identity_confidence), 5),
+                    "minimum_identity_confidence": minimum_identity_confidence,
+                    "passed_event_gate": effective,
+                    "ball_sent_to_engine": bool(effective and closest_ball is not None),
+                    "nearest_ball_distance": round(float(normalized_distance(closest_ball, keeper)), 5) if closest_ball is not None and keeper is not None else None,
+                    "pending_track_id": identity.pending_track_id if identity is not None else None,
+                    "pending_count": identity.pending_count if identity is not None else 0,
+                    "provisional_track_id": pending.box.track_id if pending is not None else None,
+                    "provisional_ball_distance": round(provisional_distance, 5) if provisional_distance is not None else None,
+                    "provisional_gate": provisional_gate,
+                    "top_candidates": identity.last_ranked_candidates if identity is not None else [],
+                    "emitted_candidates": [
+                        {"trigger_time": round(float(c.trigger_time), 4), "category": c.category}
+                        for c in emitted
+                    ],
+                })
             source_bucket["raw_candidates_created"] += len(emitted)
             if keeper is not None and identity_confidence >= minimum_identity_confidence:
                 source_bucket["keeper_frames"] += 1
@@ -4669,6 +4843,8 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
         store.set_state("keeper_detection", bootstrap_result)
         ordered_source_stats = [source_stats[key] for key in sorted(source_stats)]
         store.set_state("source_diagnostics", ordered_source_stats)
+        if trace_centers:
+            store.set_state("keeper_identity_trace", identity_trace)
     if reid_count:
         if verbose_console:
             print(f"Keeper tracking summary: Keeper #1 re-identified {reid_count}x, median confidence {bootstrap_result.get('median_tracking_confidence', 0.0):.2f}")
@@ -4714,7 +4890,10 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
         candidate.lifecycle_events.append({"stage": "validation", "accepted": candidate.accepted, "reason": candidate.rejection_reason or "validated"})
     if store is not None:
         store.set_state("validated_candidates", [c.as_dict() for c in candidates])
-    merged = merge_candidates(candidates, float(clips["merge_gap_seconds"]), duration)
+    merged = merge_candidates(
+        candidates, float(clips["merge_gap_seconds"]), duration,
+        max_weak_recovery_action_span=float(clips.get("max_weak_recovery_merge_action_span_seconds", 24.0)),
+    )
     for index, candidate in enumerate(merged, 1):
         if not candidate.candidate_id:
             candidate.candidate_id = f"merged-{index:04d}"
