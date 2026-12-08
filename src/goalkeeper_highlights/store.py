@@ -198,11 +198,11 @@ class AnalysisStore:
             )
         return max(0, int(cursor.rowcount or 0))
 
-    def ball_box_at(self, timestamp: float):
+    def ball_box_at(self, timestamp: float, minimum_confidence: float = .25):
         row = self.connection.execute(
-            """SELECT x1,y1,x2,y2 FROM detections WHERE class_id=32
+            """SELECT x1,y1,x2,y2 FROM detections WHERE class_id=32 AND confidence >= ?
                AND timestamp BETWEEN ? AND ? ORDER BY ABS(timestamp-?), confidence DESC LIMIT 1""",
-            (timestamp-0.10, timestamp+0.10, timestamp),
+            (minimum_confidence, timestamp-0.10, timestamp+0.10, timestamp),
         ).fetchone()
         return tuple(row) if row else None
 
