@@ -49,6 +49,8 @@ class KeeperIdentity:
         self.observation_timestamp = 0.0
         self.pending_track_id: int | None = None
         self.pending_count = 0
+        self.pending_box: Box | None = None
+        self.pending_timestamp = -999.0
         self.provisional_match: KeeperMatch | None = None
         self.last_ranked_candidates: list[dict[str, float | int | None]] = []
         self.last_switch_timestamp = -999.0
@@ -99,6 +101,9 @@ class KeeperIdentity:
             w_goal = float(self.cfg.get("reid_goal_area_weight", 0.25))
             w_continuity = float(self.cfg.get("reid_continuity_weight", 0.30))
             w_reference = float(self.cfg.get("reid_reference_weight", 0.25))
+            if self.observation_timestamp - self.last_seen_timestamp > float(self.cfg.get("reid_long_loss_seconds", 3.0)):
+                w_reference += w_continuity * .8
+                w_continuity *= .2
             weight_sum = max(0.001, w_contrast + w_goal + w_continuity + w_reference)
             score = (w_contrast*contrast + w_goal*goal_area + w_continuity*continuity + w_reference*reference) / weight_sum
             scored.append((score, box, {
@@ -127,7 +132,8 @@ class KeeperIdentity:
         score, best, components = scored[0]
         exact = next((item for item in scored if self.track_id is not None and item[1].track_id == self.track_id), None)
         # Keep the exact track if it remains plausible and is not clearly beaten.
-        if exact is not None:
+        long_loss = timestamp - self.last_seen_timestamp > float(self.cfg.get("reid_long_loss_seconds", 3.0))
+        if exact is not None and not long_loss:
             exact_score, exact_box, exact_components = exact
             margin = float(self.cfg.get("reid_switch_margin", 0.08))
             if (exact_score >= float(self.cfg.get("reid_keep_confidence", 0.50))
@@ -208,11 +214,21 @@ class KeeperIdentity:
             self.last_match_reason = "appearance_mismatch"
             return None
         required = max(1, int(self.cfg.get("reid_confirmation_frames", 4)))
+        if long_loss:
+            if components["reference_colour"] < float(self.cfg.get("reid_long_loss_min_reference", .75)):
+                self.pending_track_id, self.pending_count = None, 0
+                self.last_match_reason = "long_loss_appearance_mismatch"
+                return None
+            required = max(required, int(self.cfg.get("reid_long_loss_confirmation_frames", 6)))
         cooldown = float(self.cfg.get("reid_switch_cooldown_seconds", .8))
-        if best.track_id == self.pending_track_id:
+        consistent = (self.pending_box is not None
+                      and 0 <= timestamp-self.pending_timestamp <= 1.0
+                      and math.dist(best.center, self.pending_box.center) <= 2 * max(best.diagonal, self.pending_box.diagonal))
+        if best.track_id == self.pending_track_id and (not long_loss or consistent):
             self.pending_count += 1
         else:
             self.pending_track_id, self.pending_count = best.track_id, 1
+        self.pending_box, self.pending_timestamp = best, timestamp
         confirmed = self.pending_count >= required and timestamp-self.last_switch_timestamp >= cooldown
         if confirmed:
             old_track = self.track_id
@@ -225,7 +241,7 @@ class KeeperIdentity:
             # Never update it from a pending or rejected player.
             current_hist = _appearance_histogram(frame, best)
             if (current_hist is not None and best.confidence >= 0.55
-                    and components['reference_colour'] >= 0.80 and components['continuity'] >= 0.80):
+                    and not long_loss and components['reference_colour'] >= 0.80 and components['continuity'] >= 0.80):
                 if self.reference_hist is None:
                     self.reference_hist = current_hist
                 else:
@@ -264,5 +280,7 @@ class KeeperIdentity:
         self.provisional_match = None
         self.last_ranked_candidates = []
         self.last_switch_timestamp = -999.0
+        self.pending_box = None
+        self.pending_timestamp = -999.0
         self.last_match_reason = "new_source"
 
