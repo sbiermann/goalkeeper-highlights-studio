@@ -18,14 +18,28 @@ def _appearance_histogram(frame: np.ndarray, box: Box) -> np.ndarray | None:
     for top, bottom in ((.15, .48), (.50, .72)):
         region = crop[int(h*top):max(int(h*top)+1,int(h*bottom)), int(w*.25):max(int(w*.25)+1,int(w*.75))]
         hsv = cv2.cvtColor(region, cv2.COLOR_BGR2HSV)
-        hist = cv2.calcHist([hsv], [0,1,2], None, [18,4,4], [0,180,0,256,0,256])
-        parts.append(cv2.normalize(hist, None, 1, 0, cv2.NORM_L1).reshape(-1))
+        # Separate chromatic clothing from neutral clothing; hue is unstable
+        # for black, white and grey. Soft circular hue bins tolerate lighting.
+        hue, sat, val = [hsv[..., i].astype(np.float32).ravel() for i in range(3)]
+        chroma = np.clip((sat - 25.) / 65., 0., 1.) * np.clip((val - 15.) / 35., 0., 1.)
+        position = hue / 10.
+        lower = np.floor(position).astype(int) % 18
+        fraction = position - np.floor(position)
+        hist = np.bincount(lower, weights=chroma*(1-fraction), minlength=18)
+        hist += np.bincount((lower+1)%18, weights=chroma*fraction, minlength=18)
+        neutral = np.clip(val / 85., 0., 2.999)
+        lo = np.floor(neutral).astype(int)
+        frac = neutral-lo
+        grey = np.bincount(lo, weights=(1-chroma)*(1-frac), minlength=4)
+        grey += np.bincount(lo+1, weights=(1-chroma)*frac, minlength=4)
+        hist = np.concatenate((hist, grey)).astype(np.float32)
+        parts.append(hist / max(float(hist.sum()), 1e-6))
     return np.concatenate(parts).astype(np.float32).reshape(-1,1) / len(parts)
 
 
 def _hist_similarity(reference: np.ndarray | None, current: np.ndarray | None) -> float:
-    if reference is None or current is None:
-        return 0.5
+    if reference is None or current is None or reference.shape != current.shape:
+        return 0.0
     distance = float(cv2.compareHist(reference, current, cv2.HISTCMP_BHATTACHARYYA))
     return max(0.0, min(1.0, 1.0-distance))
 
@@ -36,7 +50,7 @@ def _shirt_contrast(candidate: np.ndarray | None, peers: list[np.ndarray | None]
         return 0.5
     distances = []
     for peer in peers:
-        if peer is None:
+        if peer is None or peer.shape != candidate.shape:
             continue
         distances.append(float(cv2.compareHist(candidate, peer, cv2.HISTCMP_BHATTACHARYYA)))
     if not distances:
