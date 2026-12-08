@@ -35,10 +35,18 @@ class DefensiveCornerDetector:
         near_grass = cv2.dilate(grass, np.ones((9,9), np.uint8))
         white = cv2.inRange(hsv, (0,0,155), (179,75,255)) & near_grass
         lines = cv2.HoughLinesP(white, 1, np.pi/180, 55, minLineLength=max(30,int(w*.08)), maxLineGap=12)
+        self.auto_regions = []
+        self.auto_goal = None
         if lines is None:
+            self.previous_geometry = None
+            return
+        raw = np.asarray(lines, dtype=float)
+        if raw.ndim < 1 or raw.shape[-1] != 4 or raw.size == 0:
+            self.previous_geometry = None
             return
         points = []
-        segments = [np.array(l[0], dtype=float).reshape(2,2) for l in lines[:60]]
+        segments = [line.reshape(2, 2) for line in raw.reshape(-1, 4)[:60]
+                    if np.isfinite(line).all() and np.linalg.norm(line[2:] - line[:2]) > 0]
         for i,a in enumerate(segments):
             u = a[1]-a[0]
             for b in segments[i+1:]:
