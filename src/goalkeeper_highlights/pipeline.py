@@ -32,11 +32,14 @@ def run(
     analysis_duration_seconds: float | None = None,
 ) -> dict[str, object]:
     reclassify = bool(config.get("runtime", {}).get("reclassify_only", False))
-    if reclassify and overwrite:
+    retrack = bool(config.get("runtime", {}).get("retrack_only", False))
+    if retrack and reclassify:
+        raise ValueError("Choose only one cache mode")
+    if (reclassify or retrack) and overwrite:
         raise ValueError("--reclassify-only cannot be combined with --overwrite")
-    if reclassify and not (output / "analysis.sqlite3").is_file():
+    if (reclassify or retrack) and not (output / "analysis.sqlite3").is_file():
         raise ValueError("No existing analysis database")
-    previous_manifest = json.loads((output / "source_manifest.json").read_text(encoding="utf-8")) if reclassify else None
+    previous_manifest = json.loads((output / "source_manifest.json").read_text(encoding="utf-8")) if (reclassify or retrack) else None
     verbose = bool(config.get("runtime", {}).get("verbose_console", False))
     set_verbose(verbose)
     require_tool(ffmpeg)
@@ -61,7 +64,7 @@ def run(
     total_started = time.perf_counter()
     try:
         source_manifest = prepare_source_timeline(source, output, ffmpeg, ffprobe, overwrite, progress_callback)
-        if reclassify and previous_manifest != source_manifest.as_dict():
+        if (reclassify or retrack) and previous_manifest != source_manifest.as_dict():
             (output / "source_manifest.json").write_text(json.dumps(previous_manifest, indent=2), encoding="utf-8")
             raise ValueError("Source timeline differs from cached analysis")
         analysis_video = source_manifest
@@ -72,7 +75,18 @@ def run(
             print(f"Source: {source}\nFiles: {len(source_manifest.files)}\nDuration: {duration/60:.1f} minutes")
         detection_started = time.perf_counter()
         candidates = store.load_candidates() if config["runtime"]["resume"] and store.get_state("detection_complete", False) else []
-        if reclassify:
+        if retrack:
+            if not store.get_state("detection_complete", False):
+                raise ValueError("Cached detection is incomplete")
+            import sqlite3
+            with sqlite3.connect(output / "analysis.before-retrack.sqlite3") as backup:
+                store.connection.backup(backup)
+            store.set_state("detection_complete", False)
+            candidates = detect(analysis_video, duration, config, store=store, progress_callback=progress_callback, profiler=profiler)
+            store.replace_candidates(candidates)
+            store.set_state("preclassification_candidates", [c.as_dict() for c in candidates])
+            store.set_state("detection_complete", True)
+        elif reclassify:
             if not store.get_state("detection_complete", False):
                 raise ValueError("Cached detection is incomplete")
             snapshot = store.get_state("preclassification_candidates")
