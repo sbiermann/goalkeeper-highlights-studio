@@ -185,6 +185,16 @@ class AnalysisStore:
             )
         return max(0, int(cursor.rowcount or 0))
 
+    def keeper_box_at(self, timestamp: float):
+        row = self.connection.execute(
+            """SELECT d.x1,d.y1,d.x2,d.y2 FROM frames f
+               JOIN detections d ON d.frame_index=f.frame_index AND d.track_id=f.keeper_track_id AND d.class_id=0
+               WHERE f.timestamp BETWEEN ? AND ?
+               ORDER BY ABS(f.timestamp-?), d.confidence DESC LIMIT 1""",
+            (timestamp-0.15, timestamp+0.15, timestamp),
+        ).fetchone()
+        return tuple(row) if row else None
+
     def recovery_observations(self) -> list[dict[str, Any]]:
         """Return per-frame keeper/ball geometry for the generic missed-action pass."""
         rows = self.connection.execute(
