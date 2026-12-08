@@ -54,8 +54,38 @@ def _combine_quality(heuristic: float, qwen_confidence: float, contact: bool) ->
     return max(0.0, min(1.0, 0.45 * heuristic + 0.55 * semantic))
 
 
+def needs_visual_review(candidate: Candidate, config: dict) -> bool:
+    """Route uncertain evidence, never recording identifiers, to visual review."""
+    cfg = config.get("qwen", {}).get("routing", {})
+    if not cfg.get("review_uncertain_events", False) or candidate.continuation_absorbed:
+        return False
+    if candidate.recovery_candidate:
+        return candidate.event_score >= float(cfg.get("review_recovery_min_score", 0.25))
+    return (
+        candidate.category == "sweep_or_one_on_one"
+        and candidate.possession_duration < 0.5
+        and candidate.departure_speed < 0.15
+        and candidate.direction_change < 0.15
+    )
+
+
+def parse_visual_evidence(data: dict) -> tuple[bool, bool]:
+    # JSON strings such as "false" must never count as positive evidence.
+    contact = data.get("goalkeeper_contact") is True
+    corner = (
+        data.get("category") == "corner_kick"
+        and data.get("defending_corner") is True
+    )
+    return contact, corner
+
+
 def calculate_routing(candidate: Candidate, config: dict) -> None:
     cfg = config.get("qwen", {}).get("routing", {})
+    if needs_visual_review(candidate, config):
+        candidate.routing_category = "MEDIUM"
+        candidate.routing_score = candidate.event_score
+        candidate.routing_reason = "uncertain_event_visual_review"
+        return
     if not cfg.get("enabled", True):
         candidate.routing_category = "MEDIUM"
         candidate.routing_score = candidate.event_score
@@ -145,7 +175,9 @@ def classify(video, candidates: list[Candidate], config: dict) -> dict[str, floa
     device = None
 
     for index, candidate in enumerate(candidates, 1):
-        if not candidate.accepted and not keep_all:
+        if candidate.continuation_absorbed:
+            continue
+        if not candidate.accepted and not keep_all and not needs_visual_review(candidate, config):
             continue
         
         # Calculate routing
@@ -204,13 +236,13 @@ def classify(video, candidates: list[Candidate], config: dict) -> dict[str, floa
                 "type": "text",
                 "text": (
                     "Die Bilder sind chronologisch und stammen von einer festen Kamera hinter dem Tor. "
-                    "Beurteile ausschließlich, ob der Torwart aktiv mit dem Ball interagiert. "
+                    "Beurteile, ob der Torwart aktiv mit dem Ball interagiert oder ob ein Eckball auf sein Tor ausgeführt wird. Ein Eckball erfordert sichtbare Ausführung von der Ecke und die Zuordnung zum verteidigten Tor; bei Unsicherheit defending_corner=false. "
                     "Eine bloße Ballnähe, ein Spieler vor dem Torwart oder ein vorbeifliegender Ball gelten NICHT als Kontakt. "
                     "Erlaubte Kategorien: save, catch, punch, clearance, pass, goal_kick, throw, dribble, other, none. "
                     "Gib außerdem einen quality_score für die Eignung als Torwart-Highlight an. "
                     "Antworte ausschließlich als JSON: "
-                    '{"goalkeeper_contact":true,"category":"save|catch|punch|clearance|pass|goal_kick|throw|dribble|other|none",'
-                    '"confidence":0.0,"quality_score":0.0,"description":"kurze deutsche Beschreibung"}'
+                    '{"goalkeeper_contact":true,"category":"save|catch|punch|clearance|pass|goal_kick|throw|dribble|corner_kick|other|none",'
+                    '"defending_corner":false,"confidence":0.0,"quality_score":0.0,"description":"kurze deutsche Beschreibung"}'
                 ),
             })
             messages = [{"role": "user", "content": content}]
@@ -221,7 +253,7 @@ def classify(video, candidates: list[Candidate], config: dict) -> dict[str, floa
                 generated = model.generate(**inputs, max_new_tokens=200, do_sample=False)
             raw = processor.batch_decode(generated[:, inputs["input_ids"].shape[1]:], skip_special_tokens=True)[0]
             data = parse_json(raw)
-            contact = bool(data.get("goalkeeper_contact", False))
+            contact, corner = parse_visual_evidence(data)
             qwen_confidence = max(0.0, min(1.0, float(data.get("confidence", 0.0))))
             qwen_quality = max(0.0, min(1.0, float(data.get("quality_score", qwen_confidence))))
             candidate.qwen_first_pass_seconds = time.perf_counter() - first_pass_started
@@ -258,10 +290,10 @@ def classify(video, candidates: list[Candidate], config: dict) -> dict[str, floa
                             "text": (
                                 "Dies ist ein zweiter Durchlauf mit mehr zeitlichem Kontext. "
                                 "Achte besonders auf kurze Paraden, Fangaktionen oder schnelle Ballkontakte, die im ersten Durchlauf eventuell schwer zu sehen waren. "
-                                "Beurteile, ob der Torwart den Ball berührt oder kontrolliert. "
+                                "Beurteile Ballkontakt oder einen sichtbar ausgeführten Eckball auf das verteidigte Tor. Bei Unsicherheit defending_corner=false. "
                                 "Antworte ausschließlich als JSON: "
-                                '{"goalkeeper_contact":true,"category":"save|catch|punch|clearance|pass|goal_kick|throw|dribble|other|none",'
-                                '"confidence":0.0,"quality_score":0.0,"description":"kurze deutsche Beschreibung"}'
+                                '{"goalkeeper_contact":true,"category":"save|catch|punch|clearance|pass|goal_kick|throw|dribble|corner_kick|other|none",'
+                                '"defending_corner":false,"confidence":0.0,"quality_score":0.0,"description":"kurze deutsche Beschreibung"}'
                             ),
                         })
                         retry_messages = [{"role": "user", "content": retry_content}]
@@ -272,7 +304,7 @@ def classify(video, candidates: list[Candidate], config: dict) -> dict[str, floa
                             retry_generated = model.generate(**retry_inputs, max_new_tokens=200, do_sample=False)
                         raw = processor.batch_decode(retry_generated[:, retry_inputs["input_ids"].shape[1]:], skip_special_tokens=True)[0]
                         data = parse_json(raw)
-                        contact = bool(data.get("goalkeeper_contact", False))
+                        contact, corner = parse_visual_evidence(data)
                         qwen_confidence = max(0.0, min(1.0, float(data.get("confidence", 0.0))))
                         qwen_quality = max(0.0, min(1.0, float(data.get("quality_score", qwen_confidence))))
                         candidate.qwen_second_pass_rescued = (not first_pass_contact) and contact
@@ -286,15 +318,18 @@ def classify(video, candidates: list[Candidate], config: dict) -> dict[str, floa
                     # but the classification decision is based on the retry.
                     candidate.start, candidate.end = orig_start, orig_end
 
+            corner = corner and bool(cfg.get("allow_defending_corners", False))
             candidate.category = str(data.get("category", "other" if contact else "none"))
             candidate.confidence = qwen_confidence
             candidate.description = str(data.get("description", ""))
             candidate.qwen_raw = raw
             candidate.quality_score = max(0.0, min(1.0, 0.40 * candidate.heuristic_score + 0.60 * qwen_quality))
-            candidate.accepted = keep_all or (contact and qwen_confidence >= minimum_confidence and candidate.quality_score >= minimum_quality)
+            candidate.accepted = keep_all or ((contact or corner) and qwen_confidence >= minimum_confidence and candidate.quality_score >= minimum_quality)
+            if candidate.accepted:
+                candidate.rejection_reason = ""
             if not candidate.accepted:
                 reasons = []
-                if not contact:
+                if not contact and not corner:
                     reasons.append("qwen_no_goalkeeper_contact")
                 if qwen_confidence < minimum_confidence:
                     reasons.append("qwen_confidence_below_threshold")
