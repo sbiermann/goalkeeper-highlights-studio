@@ -4438,6 +4438,8 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
             )
             event_engine_ms = (time.perf_counter() - event_engine_started) * 1000.0
             candidates.extend(emitted)
+            if identity_source == 'confirmed':
+                corner_detector.calibrate(decoded.timestamp, decoded.image, keeper)
             candidates.extend(corner_detector.update(decoded.timestamp, keeper if identity_source == 'confirmed' else None, genuine_balls, identity_confidence))
             if trace_centers and any(abs(decoded.timestamp - center) <= trace_radius for center in trace_centers):
                 trace_reason = identity.last_match_reason if identity is not None else "bootstrap_pending"
