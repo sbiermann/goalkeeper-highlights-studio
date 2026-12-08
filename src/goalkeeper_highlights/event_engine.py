@@ -64,6 +64,12 @@ class GoalkeeperEventEngine:
         while self.history and timestamp - self.history[0].timestamp > lookback:
             self.history.popleft()
 
+        if self.pending is not None and timestamp - self.pending.last_ball_time >= float(self.cfg.get('ball_lost_finalize_seconds', .55)):
+            candidate = self._finalize(self.pending.last_ball_time)
+            if candidate is not None:
+                emitted.append(candidate)
+            self.history.clear()
+
         if keeper is not None and ball is not None:
             kx, ky = keeper.center
             bx, by = ball.center
@@ -175,7 +181,8 @@ class GoalkeeperEventEngine:
         approach = max(0.0, self._distance_rate(p.incoming[0], p.close[0])) if p.incoming and p.close else 0.0
         departure = max(0.0, -self._distance_rate(p.close[-1], p.outgoing[-1])) if p.close and p.outgoing else 0.0
         direction_change = self._direction_change(p.incoming, p.outgoing)
-        possession = max(0.0, p.close[-1].timestamp-p.first_close_time) if p.close else 0.0
+        possession = sum(b.timestamp-a.timestamp for a,b in zip(p.close,p.close[1:])
+                         if 0 < b.timestamp-a.timestamp <= float(self.cfg.get('maximum_observed_contact_gap_seconds', .25)))
         first, last = all_obs[0], all_obs[-1]
         keeper_dx = abs(last.keeper_x-first.keeper_x)/max(first.keeper_width, 1.0)
         keeper_dy = abs(last.keeper_y-first.keeper_y)/max(first.keeper_height, 1.0)
@@ -319,7 +326,7 @@ class GoalkeeperEventEngine:
             cooldown_penalty=cooldown_penalty,
             score_breakdown=score_breakdown,
             action_start=all_obs[0].timestamp,
-            action_end=max(end_time, p.last_ball_time),
+            action_end=p.last_ball_time,
             keeper_x_normalized=sum(o.keeper_x for o in all_obs) / max(1, len(all_obs)) / self.frame_width,
             keeper_y_normalized=sum(o.keeper_y for o in all_obs) / max(1, len(all_obs)) / self.frame_height,
         )
