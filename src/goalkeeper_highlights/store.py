@@ -185,6 +185,14 @@ class AnalysisStore:
             )
         return max(0, int(cursor.rowcount or 0))
 
+    def ball_box_at(self, timestamp: float):
+        row = self.connection.execute(
+            """SELECT x1,y1,x2,y2 FROM detections WHERE class_id=32
+               AND timestamp BETWEEN ? AND ? ORDER BY ABS(timestamp-?), confidence DESC LIMIT 1""",
+            (timestamp-0.10, timestamp+0.10, timestamp),
+        ).fetchone()
+        return tuple(row) if row else None
+
     def keeper_box_at(self, timestamp: float):
         row = self.connection.execute(
             """SELECT d.x1,d.y1,d.x2,d.y2 FROM frames f
