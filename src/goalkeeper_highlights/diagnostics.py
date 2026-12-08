@@ -216,7 +216,7 @@ to detection, keeper identity, recovery, merge, routing or final classification.
 
     store.checkpoint()
     archive = output / f"goalkeeper_highlights_debug_v{__version__}.zip"
-    excluded_suffixes = {".mp4", ".mov", ".mkv", ".avi", ".m4v", ".webm"}
+    excluded_suffixes = {".zip", ".mp4", ".mov", ".mkv", ".avi", ".m4v", ".webm"}
     with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
         for path in sorted(output.rglob("*")):
             if not path.is_file() or path == archive or path.suffix.lower() in excluded_suffixes:
