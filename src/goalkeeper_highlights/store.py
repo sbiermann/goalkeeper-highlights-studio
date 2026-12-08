@@ -151,6 +151,16 @@ class AnalysisStore:
                 raise ValueError(f"Incomplete cached detections at frame {index}")
             yield index,timestamp,boxes
 
+    def update_cached_person_ids(self, frame_index, boxes):
+        rows = self.connection.execute(
+            "SELECT id FROM detections WHERE frame_index=? AND class_id=0 ORDER BY id",
+            (frame_index,)).fetchall()
+        people = [b for b in boxes if b.class_id == 0]
+        if len(rows) != len(people):
+            raise ValueError("Cached person count mismatch")
+        self.connection.executemany("UPDATE detections SET track_id=? WHERE id=?",
+                                    [(b.track_id, row[0]) for b, row in zip(people, rows)])
+
     def append_detections(self, rows: Iterable[tuple]) -> None:
         self.connection.executemany(
             "INSERT INTO detections(frame_index,timestamp,track_id,class_id,confidence,x1,y1,x2,y2) VALUES(?,?,?,?,?,?,?,?,?)",
