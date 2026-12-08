@@ -4360,7 +4360,9 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
                     bootstrap_result["observation_elapsed_seconds"] = decoded.timestamp
                     bootstrap_complete = selected_box is not None or decoded.timestamp >= bootstrap_max_seconds
                     if selected_box is not None and selected_frame is not None:
-                        identity = KeeperIdentity(selected_frame, selected_box, keeper_cfg, decoder.width, decoder.height)
+                        identity = KeeperIdentity(selected_frame, selected_box, keeper_cfg, decoder.width, decoder.height,
+                                                  reference_profile=bootstrap.selected_profile)
+                        identity_source = 'confirmed'
                         keeper = selected_box
                         identity_confidence = float(bootstrap_result.get("confidence", .7))
                         if verbose_console:
