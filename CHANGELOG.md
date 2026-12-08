@@ -1,3 +1,9 @@
+## v0.16.18 - compact debug export
+
+- Save debug image copies as JPEG without changing inference images.
+- Repackage existing diagnostics with debug-export --compact, without rerunning analysis.
+- Preserve original files and exclude video and nested archives.
+
 ## v0.16.17 - inspectable visual inputs
 
 - Action-centered sampling, numbered debug images, aspect-preserving keeper crops and ball hypotheses.
