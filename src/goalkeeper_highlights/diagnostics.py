@@ -158,7 +158,9 @@ def create_debug_package(output: Path, candidates: list[Candidate], timings: dic
 
     timeline = store.keeper_identity_timeline() if hasattr(store, "keeper_identity_timeline") else []
     with (debug_dir / "keeper_identity_timeline.csv").open("w", newline="", encoding="utf-8-sig") as handle:
-        fields = ["frame_index", "timestamp", "keeper_track_id", "person_count", "ball_count"]
+        fields = ["frame_index", "timestamp", "keeper_track_id", "person_count", "ball_count",
+                  "keeper_identity_status", "keeper_identity_confidence",
+                  "keeper_identity_reason", "keeper_logical_id"]
         writer = csv.DictWriter(handle, fieldnames=fields)
         writer.writeheader(); writer.writerows(timeline)
     reid_events = []
