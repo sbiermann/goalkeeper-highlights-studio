@@ -118,6 +118,8 @@ def _combine_quality(heuristic: float, qwen_confidence: float, contact: bool) ->
 def needs_visual_review(candidate: Candidate, config: dict) -> bool:
     """Route uncertain evidence, never recording identifiers, to visual review."""
     cfg = config.get("qwen", {}).get("routing", {})
+    if candidate.category == "defending_corner_proposal" and not candidate.continuation_absorbed:
+        return True
     if not cfg.get("review_uncertain_events", False) or candidate.continuation_absorbed:
         return False
     if candidate.recovery_candidate:
@@ -478,8 +480,13 @@ def apply_visual_decision(candidate: Candidate, data: dict, cfg: dict, *, repeat
             candidate.rejection_reason = ""
             reason = "visual_contact_corroborated"
         elif corner and evidence == "visible_corner" and cfg.get("allow_defending_corners", False):
-            # No independent corner geometry is available yet: do not promote.
-            reason = "visual_corner_unverified"
+            if candidate.score_breakdown.get("defensive_corner_geometry") == 1.0 and candidate.identity_confidence >= .6 and len(set(frames)) >= 2:
+                candidate.accepted = True
+                candidate.category = "corner_kick"
+                candidate.rejection_reason = ""
+                reason = "visual_corner_corroborated"
+            else:
+                reason = "visual_corner_unverified"
         elif data.get("goalkeeper_contact") is False and evidence == "visible_no_contact" and not corroborated and candidate.category == "sweep_or_one_on_one":
             candidate.accepted = False
             candidate.rejection_reason = "visual_no_contact_weak_tracking"
