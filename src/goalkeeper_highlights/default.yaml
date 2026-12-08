@@ -113,6 +113,12 @@ keeper:
   # similarity to the initially selected shirt 10%.
 
 clips:
+  compact_action_windows:
+    enabled: true
+    max_possession_seconds: 2.0
+    max_action_seconds: 16.0
+    pre_seconds: 3.0
+    post_seconds: 3.0
   # 0.13 plans clip boundaries from the observed beginning and end of the
   # goalkeeper action. These values are context margins, not fixed windows
   # around the trigger frame.
