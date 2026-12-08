@@ -219,7 +219,7 @@ def classify(video, candidates: list[Candidate], config: dict) -> dict[str, floa
                         bnb_4bit_use_double_quant=True,
                         bnb_4bit_compute_dtype=torch.float16,
                     )
-                processor = AutoProcessor.from_pretrained(cfg["model"], min_pixels=256 * 28 * 28, max_pixels=768 * 28 * 28)
+                processor = AutoProcessor.from_pretrained(cfg["model"], min_pixels=256 * 28 * 28, max_pixels=int(cfg.get("max_image_tokens", 384)) * 28 * 28)
                 model = Qwen2_5_VLForConditionalGeneration.from_pretrained(cfg["model"], **kwargs).eval()
                 device = next(model.parameters()).device
                 model_loaded = True
@@ -233,7 +233,7 @@ def classify(video, candidates: list[Candidate], config: dict) -> dict[str, floa
         try:
             candidate.qwen_first_pass_called = True
             first_pass_started = time.perf_counter()
-            images = extract_frames(video, candidate, int(cfg["frames_per_candidate"]))
+            images = extract_frames(video, candidate, min(int(cfg["frames_per_candidate"]), int(cfg.get("max_review_frames", 8))))
             if len(images) < 3:
                 raise RuntimeError("Zu wenige Frames aus dem Kandidatenclip gelesen")
             content = [{"type": "image", "image": image} for image in images]
@@ -263,6 +263,9 @@ def classify(video, candidates: list[Candidate], config: dict) -> dict[str, floa
             qwen_quality = max(0.0, min(1.0, float(data.get("quality_score", qwen_confidence))))
             candidate.qwen_first_pass_seconds = time.perf_counter() - first_pass_started
             stats["qwen_first_pass_seconds"] = float(stats["qwen_first_pass_seconds"]) + candidate.qwen_first_pass_seconds
+            del inputs, generated, images, content, messages
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
             first_pass_contact = contact
             first_pass_confidence = qwen_confidence
 
@@ -287,7 +290,7 @@ def classify(video, candidates: list[Candidate], config: dict) -> dict[str, floa
                 candidate.end = candidate.end + float(retry_cfg.get("retry_context_after", 2.0))
                 
                 try:
-                    retry_images = extract_frames(video, candidate, int(retry_cfg.get("retry_frames", 12)))
+                    retry_images = extract_frames(video, candidate, min(int(retry_cfg.get("retry_frames", 12)), int(cfg.get("max_review_frames", 8))))
                     if len(retry_images) >= 3:
                         retry_content = [{"type": "image", "image": image} for image in retry_images]
                         retry_content.append({
@@ -363,11 +366,15 @@ def refine_compact_windows(candidates: list[Candidate], clips_cfg: dict) -> None
     if not cfg.get("enabled", False):
         return
     for c in candidates:
+        c.score_breakdown["compact_window_applied"] = 0.0
         if not c.accepted or c.continuation_absorbed or c.merged_from or c.phase_merge_reason:
+            c.score_breakdown["compact_window_reason"] = "not_isolated_or_accepted"
             continue
         if c.recovery_candidate or c.category not in {"catch_or_control", "save_or_deflection", "catch", "save"}:
+            c.score_breakdown["compact_window_reason"] = "unsupported_category"
             continue
         if c.possession_duration >= float(cfg.get("max_possession_seconds", 2.0)):
+            c.score_breakdown["compact_window_reason"] = "possession"
             continue
         if not (c.start <= c.action_start <= c.trigger_time <= c.action_end <= c.end):
             continue
@@ -375,10 +382,14 @@ def refine_compact_windows(candidates: list[Candidate], clips_cfg: dict) -> None
         if span <= 0 or span > float(cfg.get("max_action_seconds", 16.0)):
             continue
         if any(c.score_breakdown.get(key, 0) for key in (
-            "controlled_release_detected", "recovery_continuation_valid",
+            "controlled_release_detected",
             "distribution_unreleased_control_tail_applied",
         )):
             continue
+        if c.score_breakdown.get("recovery_continuation_valid", 0) and (c.departure_speed >= 0.35 or c.possession_duration >= 0.5):
+            c.score_breakdown["compact_window_reason"] = "corroborated_continuation"
+            continue
+        c.score_breakdown["compact_window_reason"] = "no_excess_context"
         pre = float(cfg.get("pre_seconds", 3.0))
         post = float(cfg.get("post_seconds", 3.0))
         start = max(c.start, c.action_start - pre)
@@ -386,3 +397,5 @@ def refine_compact_windows(candidates: list[Candidate], clips_cfg: dict) -> None
         if end - start >= float(clips_cfg.get("minimum_clip_seconds", 6.0)) and end - start < c.end - c.start:
             c.start, c.end = start, end
             c.clip_boundary_reason = "compact_observed_action"
+            c.score_breakdown["compact_window_applied"] = 1.0
+            c.score_breakdown["compact_window_reason"] = "trimmed"
