@@ -310,6 +310,7 @@ qwen:
   minimum_confidence: 0.55
   minimum_quality_score: 0.48
   keep_all_candidates: false
+  allow_defending_corners: true
   use_4bit: true
   routing:
     enabled: true
@@ -322,6 +323,8 @@ qwen:
     retry_context_before: 2.0
     retry_context_after: 2.0
     recovery_force_medium: true
+    review_uncertain_events: true
+    review_recovery_min_score: 0.25
     recovery_retry_min_confidence: 0.30
     short_action_motion_threshold: 0.30
     debug_decisions: false
