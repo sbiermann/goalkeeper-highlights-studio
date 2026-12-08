@@ -1,12 +1,14 @@
 # Goalkeeper Highlights Studio
 
-**Version 0.16.6 (V16.0.6)**
+**Version 0.16.20 (V16.0.20) – Entwicklungsstand**
+
+Automatisierte Tests erfolgreich; die erneute Validierung mit realen Spielaufnahmen läuft. Die vollständige Versionshistorie steht im [CHANGELOG](CHANGELOG.md).
 
 Lokale CLI-Anwendung zur automatischen Erkennung und Erstellung von Torwart-Highlights aus Fußballvideos. Die Pipeline kombiniert YOLO11 (Ultralytics), ByteTrack, eine zeitbasierte Ereignislogik, SQLite, FFmpeg und optional Qwen-Vision-Modelle.
 
 ## Hauptfunktionen
 
-- **Objekterkennung & Tracking**: Nutzt YOLO11 (Standard: `yolo11s.pt`) und ByteTrack für präzises Personen- und Ball-Tracking.
+- **Objekterkennung & Tracking**: Nutzt YOLO11 (Standard: `yolo11s.pt`) und ByteTrack für Personen- und Ball-Tracking.
 - **Automatische Torwart-Erkennung**: Logische Torwart-Identität über wechselnde Track-IDs hinweg, basierend auf Evidenz (Trikot, Position, Bewegung, Ballkontakte).
 - **Ereignis-Engine**: Erkennt automatisch Paraden, Abfangen von Flanken, Faustabwehr, Klärungsaktionen und Spielaufbau.
 - **Intelligentes Merging (v0.13.10)**: Verhindert fragmentierte Clips durch Zusammenführung zusammengehöriger Aktionen (2,5s Fenster oder Ballbesitz-Flow).
@@ -15,28 +17,18 @@ Lokale CLI-Anwendung zur automatischen Erkennung und Erstellung von Torwart-High
 - **Recovery-Pass**: Zusätzlicher Durchlauf zur Erkennung möglicherweise übersehener Aktionen.
 - **Clip-Erstellung**: Automatischer Schnitt und Zusammenbau der Highlights mit FFmpeg.
 - **Umfangreiche Berichte**: HTML-Reports mit eingebetteten Videos (HTML5-Player), SQLite-Datenbank und JSON/CSV-Exporte.
-- **Diagnose**: Automatisches Debug-Paket (`goalkeeper_highlights_debug_v0.15.4.zip`) für detaillierte Fehleranalysen ohne Videodateien.
+- **Diagnose**: Getrennte Debug-Archive für Diagnosedaten, Tracking-Datenbank und Qwen-Bilder.
 
-## V15.0.4: Boundary-Finishing und Diagnostic-Fallbacks
+## Aktueller Entwicklungsstand V16
 
-V15.0.4 stabilisiert die verbleibenden Grenzen aus dem V15.0.3-Realtest: stationäre Keeper-Control-Distributionen erhalten einen längeren sichtbaren Abschluss (auch über nahtlose Quelldateigrenzen), Strong-Release- und starke gemergte Catch/Control-Aktionen erhalten gezielte zusätzliche Tails. Breite Diagnostic-Recovery- und Diagnostic-Clearance-Merges besitzen nun produktionssichere Trigger-/Action-Fallbacks, wenn absorbierte Child-Kandidaten beim finalen Clip-Planning nicht mehr vorhanden sind. Bereits validierte Restart-Control- und Recovery-Reject-Entscheidungen bleiben unverändert.
+- **Torwartidentität:** Getrennte Erscheinungsprofile für Trikot und Hose, geschütztes langfristiges Referenzprofil, segmentierte Bootstrap-Beobachtungen und konservative Wiedererkennung nach Sichtverlust. Provisorische Identitäten sind keine bestätigten Ereignisbeobachtungen.
+- **Tracking:** Persistente Tracker-Callbacks mit explizitem Reset an Quellgrenzen. Optional lassen sich Personen-IDs aus gespeicherten Boxen und Originalframes neu zuordnen.
+- **Ereignisse:** Beobachtete Ballkontinuität, strengere Release-Evidenz, dynamische Aktionsfenster und experimentelle Vorschläge für defensive Eckbälle mit visueller Bestätigung.
+- **Qwen:** Aktionszentrierte, nummerierte Review-Frames, seitenverhältnistreue Torwart-Ausschnitte und Ballmarkierungen; konservative Auswertung visueller Evidenz.
+- **Schnelle Iterationen:** Cache-basierte Neuklassifizierung, erneutes Tracking und separater Debug-Export.
+- **Diagnose:** Identitätsstatus, Konfidenz, Entscheidungsgründe und logische IDs in SQLite; detaillierte Bewertungsprotokolle und Warnungen bei geringer Identitätsabdeckung.
 
-## V15.0.3: Stabilisierung der Aktionsgrenzen
-
-V15.0.3 stabilisiert die im vollständigen V15.0.2-Sichtungslauf auffälligen Clipgrenzen: unreleased Keeper-Control-Distributionen bleiben bis zum sichtbaren Ende der Aktion erhalten, Strong-Release- und Merge-Tails werden gezielt verlängert, lange Restart-Control-Aktionen werden nicht mehr vor ihrem beobachteten Aktionsende gekappt und breite Diagnostic-Recovery-Merges auf den stärksten konkreten Child-Event fokussiert. Zusätzlich benötigt der reine Keeper-Dynamics-Recovery-Rescue nun bestätigende Kontakt-, Ballbesitz- oder Distanz-Evidenz, um Motion-only False Positives zu verhindern.
-
-## V15.0.2: Recovery-Trim-Fix
-
-V15.0.2 korrigiert ausschließlich das Active-Window-Trimming für breit gemergte Sustained-Pressure-Recovery-Highlights. Der spezifische Sustained-Pressure-Rescue-Marker bleibt nun auch nach der erneuten Interaktionsvalidierung des gemergten Kandidaten erhalten, sodass der bereits in V15.0.1 vorhandene 22-Sekunden-Trim tatsächlich angewendet wird. Erkennung, Acceptance-Regeln und die übrigen V15/V15.0.1-Fixes bleiben unverändert.
-
-## V15.0.1: gezielte Validierungsfixes
-
-V15.0.1 behebt drei im V15-Validierungslauf verbliebene Randfälle: Bootstrap-Recovery am Videoanfang kann mit konservativer Evidenz akzeptiert werden, ein Distribution-Minimum-Tail darf bei nahtlos aufeinanderfolgenden Kamera-Dateien die Dateigrenze um den benötigten Rest überqueren, und breit gemergte Sustained-Pressure-Recovery-Clips werden auf das aktive 22-Sekunden-Fenster zugeschnitten.
-
-## V15: Recovery- und Aktionsgrenzen
-
-V15 baut auf der V14-Exportpipeline auf und verbessert gezielt die Erkennung aus dem Validierungsspiel: Aktionen während des Keeper-Bootstraps können aus bereits gespeicherten Detections nachträglich recovered werden, schwache Recovery-Overrides werden blockiert, Catch/Control→Distribution erhält einen konservativen Rescue-Pfad und akzeptierte Distributionen behalten mindestens 2,5 s sichtbaren Kontext nach dem erkannten Aktionsende. Die V14-Separatoren und `--rebuild-highlights-only` bleiben unverändert.
-
+Alle Regeln sind allgemein ausgelegt, ohne eingebaute Clipnummern-, Dateinamen- oder Zeitstempel-Overrides. Die praktische Erkennungsqualität dieser Änderungen ist noch zu validieren.
 
 ## V14: Highlight-Separatoren im Gesamtvideo
 
@@ -74,31 +66,6 @@ goalkeeper-highlights analyze "C:\video\spiel_segment_01.mp4" --rebuild-highligh
 Dabei werden **nicht** erneut ausgeführt: Videoanalyse, YOLO/Tracking, Event-Detection, Klassifikation, Qwen/VLM und Clip-Extraktion. Die Option ist für schnelle Iterationen am finalen Gesamtvideo ohne erneute Langzeitanalyse gedacht.
 
 *Hinweis: Dies ist ein experimentelles Projekt. Die Ergebnisse sollten stets manuell überprüft werden.*
-
-## Verifizierter 0.13.33-Follow-up-Stand
-
-Version 0.13.33 dokumentiert die aufeinander aufbauenden Follow-up-Änderungen aus den Root-Patches `v13.1` bis `v13.7.3` mit Fokus auf robustere Szenenabgrenzung und weniger Fehlakzeptanzen bei unveränderter Event-/Threshold-/Recovery-Grundlogik.
-
-- Catch/Control und klar später folgende Distributionen können gezielt in zwei Highlights getrennt werden (`internal_phase_gap_split`), inklusive dedizierter Boundary-Parameter statt pauschaler globaler Fenster.
-- Der Split bleibt kontextsensitiv: kompakter Forward-Leading-Context für eine direkt folgende stärkere Keeper-Aktion wird nicht getrennt, sondern weiter in den Folgekandidaten absorbiert.
-- Neue False-Positive-Guards in der Interaktionsvalidierung verwerfen schwache Distribution-/Merged-Control-Signaturen sowie unplausibel lange statische Kontrollphasen konsistenter.
-- V13.7.3 ergänzt einen Phase-Context-Rescue, damit diese Guards valide, in kohärente Catch-Phasen eingebettete schwache Übergangssignale nicht fälschlich verwerfen.
-- Restart-/Recovery-getriebene Distributionen erhalten kompaktere Core-Fenster; starke kontrollierte Releases können einen kleinen zusätzlichen Tail behalten, ohne dass nachfolgende Trimmregeln dies wieder überschreiben.
-- Boundary-/Merge-Regeln wurden durch zusätzliche Regressionstests abgesichert; Test-Fixture-Korrekturen (`v13.7.2`) stellen reproduzierbare Assertions sicher.
-- Debug-Paketname für diesen Stand: `goalkeeper_highlights_debug_v0.13.33.zip`.
-
-## Verifizierter 0.13.32-Referenzstand
-
-Version 0.13.32 schließt die aktuelle Qualitäts-Stabilisierungsrunde auf dem Referenzmaterial ab. Die ersten 20 chronologischen Clips/Candidates wurden manuell gegen das Video geprüft und bilden die neue fachliche Baseline.
-
-- Distribution-/Clearance-Clips behalten bei kompakten Action-Cores einen kleinen Preparation-Pre-Roll; die korrigierten Fälle 8 und 10 starten rund 2 Sekunden vor der eigentlichen Ausführung.
-- Ein konservativer Neighbor-Context-Recovery-Rescue kann einen plausiblen `recovery_uncovered_activity`-Candidate retten, ohne die Vergleichsfälle `diagnostic-recovery-0004` und `diagnostic-recovery-0005` zu akzeptieren. Der verifizierte Recovery-Clip endet als kompaktes 11-Sekunden-Fenster.
-- Sehr lange, stark gemergte `catch_or_control`-Final-Overlap-Phasen werden auf einen relevanten Core begrenzt; der verifizierte Referenzfall liegt bei 24 Sekunden.
-- Die Regeln bleiben generalisierbar: keine Candidate-ID-, Clipnummer-, Dateinamen- oder Timestamp-Hardcodings.
-- Vollständiger Regressionsteststand: **209 passed, 0 failed**.
-- Produktionsbasis bleibt PyTorch FP32 mit OpenCV-Decoder-Prefetch und Packed-Result-Conversion; weitere Mikro-Performancearbeit ist vorerst nachrangig.
-
-Nächster Qualitätsfokus ist die Prüfung der weiteren Clips ab 21 und danach die Validierung mit zusätzlichen, unabhängigen Videos. Künftige fachliche Präferenzen sollen nach Möglichkeit über konfigurierbare Policy-/Boundary-Regeln statt über neue Code-Sonderfälle steuerbar werden.
 
 ## Funktionsweise der Pipeline
 
@@ -151,6 +118,34 @@ Oder für ein ganzes Verzeichnis:
 goalkeeper-highlights analyze "C:\videorohdaten\match_2026" --decoder opencv --frame-stride 2 --overwrite
 ```
 
+## Analysemodi und Wiederverwendung
+
+| Modus | YOLO | Personen-IDs | Torwartidentität / Ereignisse | Klassifizierung / Clips |
+| --- | --- | --- | --- | --- |
+| Vollanalyse | Neu | Neu | Neu | Neu |
+| `--retrack-only` | Cache | Cache | Neu | Neu |
+| `--retrack-only --reassociate-persons` | Cache | Neu | Neu | Neu |
+| `--reclassify-only` | Cache | Cache | Cache | Neu |
+| `--retrack-only` | Wiederholt Identitäts- und Ereigniserkennung ohne YOLO-Inferenz. |
+| `--reassociate-persons` | Berechnet Personen-IDs neu; erfordert `--retrack-only`. |
+| `--reclassify-only` | Verwendet gespeicherte Kandidaten für Klassifizierung und Clip-Export. |
+| `--rebuild-highlights-only` | – | – | – | Nur Gesamtvideo |
+
+Qwen wird nur bei aktivierter visueller Bewertung ausgeführt.
+
+```powershell
+# Torwartidentität und Ereignisse aus gespeicherten Detektionen neu berechnen
+goalkeeper-highlights analyze "C:\videorohdaten\match_2026" --retrack-only --decoder opencv --frame-stride 2 --qwen
+
+# Zusätzlich Personen-IDs unabhängig von den alten Tracker-IDs neu zuordnen
+goalkeeper-highlights analyze "C:\videorohdaten\match_2026" --retrack-only --reassociate-persons --decoder opencv --frame-stride 2 --qwen
+
+# Nur Klassifizierung und Clip-Export wiederholen
+goalkeeper-highlights analyze "C:\videorohdaten\match_2026" --reclassify-only --qwen
+```
+
+Die Cache-Modi benötigen eine vollständige vorhandene Analyse und passende Originalquellen. Beim Retracking werden Originalframes erneut gelesen, aber keine YOLO-Inferenz ausgeführt. Die optionale Personenzuordnung verwendet einen eigenen konservativen Algorithmus, nicht ByteTrack. Retracking aktualisiert die Analyse-Datenbank und legt eine Sicherung `analysis.before-retrack.sqlite3` an. Wichtige Vergleichsstände sollten separat gesichert werden. Cache-Modi nicht mit `--overwrite` oder einer begrenzten Analysedauer kombinieren. Änderungen am YOLO-Modell oder am ursprünglichen ByteTrack-Verfahren erfordern eine Vollanalyse.
+
 ## CLI-Optionen (Auszug)
 
 | Option | Beschreibung |
@@ -173,7 +168,7 @@ goalkeeper-highlights analyze "C:\videorohdaten\match_2026" --decoder opencv --f
 
 ## Automatische Torwart-Erkennung
 
-In Version 0.13.10 wird der Torwart über eine längere Evidenzphase (bis zu 240 Sekunden) stabil identifiziert:
+Der Torwart wird über eine konfigurierbare Evidenzphase identifiziert:
 
 - **Logische Identität**: Wechselnde Tracking-IDs werden zu einer stabilen Person (`Keeper #1`) zusammengeführt.
 - **Kein früher Ausschluss**: Eine Position weit vor dem Tor (z. B. bei Spielunterbrechungen) führt nicht mehr zum sofortigen Ausschluss.
@@ -193,18 +188,30 @@ Die Ergebnisse werden im Ordner `<video>_goalkeeper_highlights/` gespeichert:
 - **source_manifest.json**: Mapping der lokalen Video-Zeitstempel zur globalen Match-Timeline.
 - **analysis/**: Unterordner mit detaillierten Web-Ansichten (`goalkeeper_detection.html`, `timeline.html`, `score_histogram.html`) und Diagnosedaten (`performance.json`, `goalkeeper_detection.json`).
 
-## Debug-Paket
+## Debug-Archive
 
-Nach jedem erfolgreichen Lauf wird automatisch ein Debug-Paket erstellt:
-`goalkeeper_highlights_debug_v0.15.4.zip`
+Bei aktivierter Diagnose werden getrennte ZIP-Archive erzeugt:
 
-Dieses Paket enthält **keine Videodateien**, sondern wichtige Diagnosedaten:
-- `candidate_pipeline_trace.json`: Komplette Historie aller Kandidaten.
-- `candidate_lifecycle.csv`: Tabellarischer Lebenslauf jeder Szene.
-- `suspicious_windows.json`: Unversorgte Zeitfenster mit hoher Ball/Torwart-Aktivität.
-- `effective_config.json`: Die tatsächlich verwendete Konfiguration.
-- `pipeline_summary.json`: Laufzeiten und Statistiken.
-- `keeper_reid_events.json`: Protokoll der Torwart-Identitätswechsel.
+- `goalkeeper_highlights_debug_v0.16.20_diagnostics.zip`: Kandidatenhistorie, Konfiguration, Laufzeiten, Identitätsentscheidungen und Qualitätsstatistik.
+- `goalkeeper_highlights_debug_v0.16.20_tracking.zip`: SQLite-Datenbank und zugehörige Tracking-Daten.
+- `goalkeeper_highlights_debug_v0.16.20_qwen_images_001.zip` usw.: unabhängig entpackbare Bildarchive, Zielgröße 20 MB je Teil, sofern Qwen-Bilder vorhanden sind.
+
+Videodateien und verschachtelte ZIP-Archive werden ausgeschlossen. JPEG-Diagnosekopien verändern die Qwen-Inferenzbilder nicht. Vorhandene Ergebnisse können ohne erneute Analyse verpackt werden:
+
+```powershell
+goalkeeper-highlights debug-export "C:\videorohdaten\match_2026" --compact
+```
+
+Wichtige Diagnosedateien sind `candidate_pipeline_trace.json`, `candidate_lifecycle.csv`, `effective_config.json`, `pipeline_summary.json`, `keeper_reid_events.json`, `keeper_identity_timeline.csv`, `keeper_identity_decision_trace.csv` / `.json` und `keeper_identity_health.json`.
+
+```yaml
+diagnostics:
+  keeper_identity_trace_all_frames: true
+  keeper_identity_trace_centers: []
+  minimum_confirmed_keeper_fraction: 0.05
+```
+
+Die vollständige Frame-Protokollierung erhöht Speicherbedarf und Archivgröße. Bei kritischer Identitätsabdeckung wird gewarnt, die Analyse jedoch nicht allein deshalb abgebrochen. Die Warnschwelle ist kein Nachweis korrekter Torwartidentifikation.
 
 ## Optionale Qwen-Bewertung
 
@@ -231,6 +238,14 @@ $env:GOALKEEPER_OPENCV_READ_ATTEMPTS = "131072"
 - **Rechenlast**: Die Analyse (insbesondere mit Qwen) ist sehr rechenintensiv.
 - **Fehlalarme**: Trotz Filterung können Szenen enthalten sein, die keine echten Highlights darstellen.
 
+## Tests
+
+```powershell
+.venv\Scripts\python.exe -m pytest -q
+```
+
+Erfolgreiche Unit-Tests ersetzen keine Validierung anhand realer Spielaufnahmen.
+
 ## Roadmap
 
 Geplante Verbesserungen umfassen unter anderem:
@@ -241,12 +256,3 @@ Geplante Verbesserungen umfassen unter anderem:
 ---
 *Weitere Informationen finden Sie in den Dateien `AGENTS.md` (Entwicklerrichtlinien) und `CHANGELOG.md`.*
 
-### V16.0.2 keeper identity diagnostics
-
-The debug package contains `debug/keeper_identity_decision_trace.csv` and `.json`.
-The `diagnostics.keeper_identity_trace_centers` setting targets match 162_0913;
-set it to `[]` after investigation to avoid unnecessary tracing on other matches.
-
-### V16.0.3 safeguards
-
-Pending re-ID hysteresis requires appearance and spatial continuity; it does not bypass confirmation. The weak recovery merge span guard applies only to non-possession recovery chains. Both are configurable.
