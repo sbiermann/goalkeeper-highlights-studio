@@ -4163,6 +4163,8 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
     trace_centers = [float(value) for value in trace_cfg.get("keeper_identity_trace_centers", [])]
     trace_radius = max(0.0, float(trace_cfg.get("keeper_identity_trace_radius_seconds", 12.0)))
     identity_trace: list[dict[str, Any]] = []
+    identity_health = {"frames": 0, "confirmed_frames": 0, "reasons": {}, "ball_frames": 0, "event_ball_frames": 0}
+    trace_all = bool(trace_cfg.get("keeper_identity_trace_all_frames", True))
     benchmark_start = max(0.0, float(runtime.get("benchmark_start_seconds", 0.0)))
     benchmark_duration = max(0.0, float(runtime.get("benchmark_duration_seconds", 0.0)))
     benchmark_end = min(duration, benchmark_start + benchmark_duration) if benchmark_duration > 0 else duration
@@ -4463,12 +4465,20 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
             if identity_source == 'confirmed':
                 corner_detector.calibrate(decoded.timestamp, decoded.image, keeper)
             candidates.extend(corner_detector.update(decoded.timestamp, keeper if identity_source == 'confirmed' else None, genuine_balls, identity_confidence))
-            if trace_centers and any(abs(decoded.timestamp - center) <= trace_radius for center in trace_centers):
+            eligible = keeper is not None and identity_source == "confirmed" and identity_confidence >= minimum_identity_confidence
+            identity_health["frames"] += 1
+            identity_health["confirmed_frames"] += int(eligible)
+            identity_health["ball_frames"] += int(bool(genuine_balls))
+            identity_health["event_ball_frames"] += int(eligible and closest_ball is not None)
+            reason = identity.last_match_reason if identity is not None else "bootstrap_pending"
+            reasons = identity_health["reasons"]
+            reasons[reason] = reasons.get(reason, 0) + 1
+            if trace_all or (trace_centers and any(abs(decoded.timestamp - center) <= trace_radius for center in trace_centers)):
                 trace_reason = identity.last_match_reason if identity is not None else "bootstrap_pending"
                 pending = identity.provisional_match if identity is not None else None
                 if pending is not None and provisional_gate == "not_available":
                     provisional_gate = "no_ball"
-                effective = keeper is not None and identity_confidence >= minimum_identity_confidence
+                effective = eligible
                 # V16.0.9: recovered balls remain diagnostic-only.
                 # V16.0.7: diagnostics only. The 613s and 1301s misses
                 # cannot safely be rescued by loosening identity thresholds.
@@ -4699,14 +4709,19 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
         bootstrap_result["reidentification_count"] = reid_count
         bootstrap_result["mean_tracking_confidence"] = float(np.mean(reid_confidences))
         bootstrap_result["median_tracking_confidence"] = float(np.median(reid_confidences))
+    from .identity_health import summarize_identity_health
+    health = summarize_identity_health(identity_health, float(trace_cfg.get("minimum_confirmed_keeper_fraction", .05)))
+    bootstrap_result["identity_health"] = health
+    if health["warning"]:
+        print("WARNING: " + health["warning"], flush=True)
     bootstrap_result["selection_timed"] = bool(interactive_wait_seconds > 0.0)
     bootstrap_result["interactive_wait_seconds"] = float(interactive_wait_seconds)
     if store is not None:
         store.set_state("keeper_detection", bootstrap_result)
         ordered_source_stats = [source_stats[key] for key in sorted(source_stats)]
         store.set_state("source_diagnostics", ordered_source_stats)
-        if trace_centers:
-            store.set_state("keeper_identity_trace", identity_trace)
+        store.set_state("keeper_identity_trace", identity_trace)
+        store.set_state("keeper_identity_health", health)
     if reid_count:
         if verbose_console:
             print(f"Keeper tracking summary: Keeper #1 re-identified {reid_count}x, median confidence {bootstrap_result.get('median_tracking_confidence', 0.0):.2f}")
