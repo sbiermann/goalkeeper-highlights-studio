@@ -4011,98 +4011,107 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
     onnxruntime_available = importlib.util.find_spec("onnxruntime") is not None
 
     load_started = time.perf_counter()
-    if requested_backend == "tensorrt" and not tensorrt_available:
-        effective_backend = "pytorch"
-        backend_fallback_reason = "tensorrt_unavailable"
-    elif requested_backend == "onnx" and not onnxruntime_available:
-        effective_backend = "pytorch"
-        backend_fallback_reason = "onnxruntime_unavailable"
-
-    if effective_backend == "tensorrt":
-        import tensorrt as trt  # type: ignore[import-not-found]
-
-        tensorrt_version = str(getattr(trt, "__version__", ""))
-        cache_dir = Path("models") / "cache"
-        cache_dir.mkdir(parents=True, exist_ok=True)
-        precision_tag = "fp16" if effective_fp16 else "fp32"
-        cache_key = _backend_cache_key(
-            model=model_path,
-            image_size=int(yolo["image_size"]),
-            precision=effective_precision,
-            backend="tensorrt",
-            backend_version=tensorrt_version,
-        )
-        engine_path = cache_dir / f"{model_path.stem}-{int(yolo['image_size'])}-{precision_tag}-{cache_key}.engine"
-        engine_cached = engine_path.exists()
-        if not engine_cached:
-            build_started = time.perf_counter()
-            exporter = YOLO(str(model_path))
-            exported = exporter.export(format="engine", imgsz=int(yolo["image_size"]), half=bool(effective_fp16), device=str(device), verbose=False)
-            exported_path = Path(str(exported))
-            if exported_path != engine_path:
-                engine_path.parent.mkdir(parents=True, exist_ok=True)
-                engine_path.write_bytes(exported_path.read_bytes())
-            engine_build_seconds = time.perf_counter() - build_started
-        model = YOLO(str(engine_path))
-        model_format = "tensorrt_engine"
-    elif effective_backend == "onnx":
-        import onnxruntime as ort  # type: ignore[import-not-found]
-
-        onnxruntime_version = str(getattr(ort, "__version__", ""))
-        providers = list(ort.get_available_providers())
-        onnx_execution_provider = providers[0] if providers else ""
-        cache_dir = Path("models") / "cache"
-        cache_dir.mkdir(parents=True, exist_ok=True)
-        precision_tag = "fp16" if effective_fp16 else "fp32"
-        cache_key = _backend_cache_key(
-            model=model_path,
-            image_size=int(yolo["image_size"]),
-            precision=effective_precision,
-            backend="onnx",
-            backend_version=onnxruntime_version,
-        )
-        onnx_path = cache_dir / f"{model_path.stem}-{int(yolo['image_size'])}-{precision_tag}-{cache_key}.onnx"
-        engine_cached = onnx_path.exists()
-        if not engine_cached:
-            build_started = time.perf_counter()
-            exporter = YOLO(str(model_path))
-            exported = exporter.export(format="onnx", imgsz=int(yolo["image_size"]), half=bool(effective_fp16), device=str(device), verbose=False)
-            exported_path = Path(str(exported))
-            if exported_path != onnx_path:
-                onnx_path.parent.mkdir(parents=True, exist_ok=True)
-                onnx_path.write_bytes(exported_path.read_bytes())
-            engine_build_seconds = time.perf_counter() - build_started
-        model = YOLO(str(onnx_path))
-        model_format = "onnx"
+    retrack = bool(runtime.get("retrack_only", False))
+    cached_frames = None
+    model = None
+    if retrack:
+        if store is None or not runtime.get("store_detections", True):
+            raise ValueError("Retracking requires stored detections")
+        cached_frames = iter(store.cached_detection_frames())
+        effective_backend = "cached_detections"
     else:
-        model = YOLO(yolo["model"])
+        if requested_backend == "tensorrt" and not tensorrt_available:
+            effective_backend = "pytorch"
+            backend_fallback_reason = "tensorrt_unavailable"
+        elif requested_backend == "onnx" and not onnxruntime_available:
+            effective_backend = "pytorch"
+            backend_fallback_reason = "onnxruntime_unavailable"
 
-    backend_load_seconds = time.perf_counter() - load_started
+        if effective_backend == "tensorrt":
+            import tensorrt as trt  # type: ignore[import-not-found]
 
-    warmup_started = time.perf_counter()
-    warmup_frame = np.zeros((max(16, int(yolo["image_size"])), max(16, int(yolo["image_size"])), 3), dtype=np.uint8)
-    warmup_kwargs: dict[str, Any] = {
-        "source": warmup_frame,
-        "persist": False,
-        "tracker": yolo["tracker"],
-        "classes": [PERSON_CLASS, SPORTS_BALL_CLASS],
-        "conf": float(yolo["confidence"]),
-        "iou": float(yolo["iou"]),
-        "imgsz": int(yolo["image_size"]),
-        "device": device,
-        "verbose": False,
-    }
-    if effective_fp16:
-        warmup_kwargs["half"] = True
-    _ = model.track(**warmup_kwargs)
-    warmup_seconds = time.perf_counter() - warmup_started
-    track_runner = _TrackRunner(
-        model,
-        yolo=yolo,
-        device=str(device),
-        fp16_enabled=effective_fp16,
-        mode=track_execution_mode,
-    )
+            tensorrt_version = str(getattr(trt, "__version__", ""))
+            cache_dir = Path("models") / "cache"
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            precision_tag = "fp16" if effective_fp16 else "fp32"
+            cache_key = _backend_cache_key(
+                model=model_path,
+                image_size=int(yolo["image_size"]),
+                precision=effective_precision,
+                backend="tensorrt",
+                backend_version=tensorrt_version,
+            )
+            engine_path = cache_dir / f"{model_path.stem}-{int(yolo['image_size'])}-{precision_tag}-{cache_key}.engine"
+            engine_cached = engine_path.exists()
+            if not engine_cached:
+                build_started = time.perf_counter()
+                exporter = YOLO(str(model_path))
+                exported = exporter.export(format="engine", imgsz=int(yolo["image_size"]), half=bool(effective_fp16), device=str(device), verbose=False)
+                exported_path = Path(str(exported))
+                if exported_path != engine_path:
+                    engine_path.parent.mkdir(parents=True, exist_ok=True)
+                    engine_path.write_bytes(exported_path.read_bytes())
+                engine_build_seconds = time.perf_counter() - build_started
+            model = YOLO(str(engine_path))
+            model_format = "tensorrt_engine"
+        elif effective_backend == "onnx":
+            import onnxruntime as ort  # type: ignore[import-not-found]
+
+            onnxruntime_version = str(getattr(ort, "__version__", ""))
+            providers = list(ort.get_available_providers())
+            onnx_execution_provider = providers[0] if providers else ""
+            cache_dir = Path("models") / "cache"
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            precision_tag = "fp16" if effective_fp16 else "fp32"
+            cache_key = _backend_cache_key(
+                model=model_path,
+                image_size=int(yolo["image_size"]),
+                precision=effective_precision,
+                backend="onnx",
+                backend_version=onnxruntime_version,
+            )
+            onnx_path = cache_dir / f"{model_path.stem}-{int(yolo['image_size'])}-{precision_tag}-{cache_key}.onnx"
+            engine_cached = onnx_path.exists()
+            if not engine_cached:
+                build_started = time.perf_counter()
+                exporter = YOLO(str(model_path))
+                exported = exporter.export(format="onnx", imgsz=int(yolo["image_size"]), half=bool(effective_fp16), device=str(device), verbose=False)
+                exported_path = Path(str(exported))
+                if exported_path != onnx_path:
+                    onnx_path.parent.mkdir(parents=True, exist_ok=True)
+                    onnx_path.write_bytes(exported_path.read_bytes())
+                engine_build_seconds = time.perf_counter() - build_started
+            model = YOLO(str(onnx_path))
+            model_format = "onnx"
+        else:
+            model = YOLO(yolo["model"])
+
+        backend_load_seconds = time.perf_counter() - load_started
+
+        warmup_started = time.perf_counter()
+        warmup_frame = np.zeros((max(16, int(yolo["image_size"])), max(16, int(yolo["image_size"])), 3), dtype=np.uint8)
+        warmup_kwargs: dict[str, Any] = {
+            "source": warmup_frame,
+            "persist": False,
+            "tracker": yolo["tracker"],
+            "classes": [PERSON_CLASS, SPORTS_BALL_CLASS],
+            "conf": float(yolo["confidence"]),
+            "iou": float(yolo["iou"]),
+            "imgsz": int(yolo["image_size"]),
+            "device": device,
+            "verbose": False,
+        }
+        if effective_fp16:
+            warmup_kwargs["half"] = True
+        _ = model.track(**warmup_kwargs)
+        warmup_seconds = time.perf_counter() - warmup_started
+        track_runner = _TrackRunner(
+            model,
+            yolo=yolo,
+            device=str(device),
+            fp16_enabled=effective_fp16,
+            mode=track_execution_mode,
+        )
     if store is not None:
         store.save_video(path=Path(video.source_path) if hasattr(video, "source_path") else Path(video), duration=duration, fps=decoder.fps, width=decoder.width, height=decoder.height, frame_count=decoder.frame_count, decoder=config.get("decoder", {}).get("backend", "pyav"))
 
@@ -4246,7 +4255,13 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
             frame_prepare_ms = (time.perf_counter() - frame_prepare_started) * 1000.0
 
             model_track_started = time.perf_counter()
-            result, track_breakdown = track_runner.run(decoded.image, source_changed=source_changed)
+            if retrack:
+                cached = next(cached_frames, None)
+                if cached is None or cached[0] != decoded.frame_index or abs(cached[1]-decoded.timestamp) > .005:
+                    raise ValueError('Cached frame timeline mismatch; use original decoder and frame stride')
+                result, track_breakdown = None, _TrackRuntimeBreakdown()
+            else:
+                result, track_breakdown = track_runner.run(decoded.image, source_changed=source_changed)
             model_track_wall_ms = (time.perf_counter() - model_track_started) * 1000.0
             yolo_speed = getattr(result, "speed", None) or {}
             yolo_preprocess_ms = max(0.0, float(yolo_speed.get("preprocess", 0.0) or 0.0))
@@ -4266,15 +4281,15 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
             track_breakdown.ultralytics_misc_ms = track_ultralytics_misc_ms
             track_breakdown.framework_other_ms = track_ultralytics_misc_ms
             track_framework_other_ms = track_breakdown.framework_other_ms
-            callback_counts = dict(track_runner._last_callback_calls)
-            callback_ms_map = dict(track_runner._last_callback_ms)
+            callback_counts = {} if retrack else dict(track_runner._last_callback_calls)
+            callback_ms_map = {} if retrack else dict(track_runner._last_callback_ms)
             processed_frames += 1
             source_bucket["frames_decoded"] += 1
             source_bucket["frames_sampled"] += 1
             source_bucket["frames_processed"] += 1
             source_bucket["source_duration"] = max(source_bucket["source_duration"], float(decoded.source_local_timestamp))
             boxes_started = time.perf_counter()
-            boxes = box_converter(result)
+            boxes = cached[2] if retrack else box_converter(result)
             boxes_from_result_ms = (time.perf_counter() - boxes_started) * 1000.0
             persons = [b for b in boxes if b.class_id == PERSON_CLASS]
             balls = [b for b in boxes if b.class_id == SPORTS_BALL_CLASS and b.confidence >= minimum_ball_confidence]
@@ -4505,7 +4520,8 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
 
             if store is not None and runtime.get("store_detections", True):
                 database_buffer_started = time.perf_counter()
-                detection_buffer.extend((decoded.frame_index, decoded.timestamp, b.track_id, b.class_id, b.confidence, b.x1, b.y1, b.x2, b.y2) for b in boxes)
+                if not retrack:
+                    detection_buffer.extend((decoded.frame_index, decoded.timestamp, b.track_id, b.class_id, b.confidence, b.x1, b.y1, b.x2, b.y2) for b in boxes)
                 confirmed = keeper is not None and identity_confidence >= minimum_identity_confidence and identity_source == "confirmed"
                 frame_buffer.append((decoded.frame_index, decoded.timestamp, len(boxes), len(persons), len(balls),
                                      keeper.track_id if confirmed else None,
@@ -4617,6 +4633,8 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
                     progress_callback(min(0.95, decoded.timestamp / max(duration, 1)), msg)
                 last_progress = now
                 progress_reporting_ms = (time.perf_counter() - progress_started) * 1000.0
+        if retrack and next(cached_frames, None) is not None:
+            raise ValueError('Cached timeline contains additional frames')
         candidates.extend(event_engine.finish(effective_detection_duration))
     finally:
         decoder.close()
