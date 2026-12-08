@@ -16,6 +16,7 @@ import torch
 
 from .decoder import DecoderItem, PrefetchDecoder, create_decoder
 from .models import Box, Candidate
+from .corner_detection import DefensiveCornerDetector
 from .event_engine import GoalkeeperEventEngine
 from .profiling import PerformanceProfiler
 from .keeper_bootstrap import AutomaticGoalkeeperDetector
@@ -4138,6 +4139,7 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
     minimum_identity_confidence = float(keeper_cfg.get("minimum_identity_confidence", 0.45))
     event_cfg = config.get("event_engine", {})
     event_engine = GoalkeeperEventEngine(event_cfg, clips, duration, decoder.width, decoder.height)
+    corner_detector = DefensiveCornerDetector(event_cfg.get("defensive_corners", {}), decoder.width, decoder.height, duration)
     current_source_index: int | None = None
     source_stats: dict[int, dict[str, Any]] = {}
     # Diagnostic-only: targeted frames near known failures; no classifier changes.
@@ -4227,6 +4229,7 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
                 if current_source_index is not None:
                     candidates.extend(event_engine.finish(decoded.timestamp))
                 event_engine = GoalkeeperEventEngine(event_cfg, clips, duration, decoder.width, decoder.height)
+                corner_detector = DefensiveCornerDetector(event_cfg.get("defensive_corners", {}), decoder.width, decoder.height, duration)
                 if identity is not None:
                     identity.reset_tracking_state_for_new_source()
                 last_keeper = None
@@ -4435,6 +4438,7 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
             )
             event_engine_ms = (time.perf_counter() - event_engine_started) * 1000.0
             candidates.extend(emitted)
+            candidates.extend(corner_detector.update(decoded.timestamp, keeper if identity_source == 'confirmed' else None, genuine_balls, identity_confidence))
             if trace_centers and any(abs(decoded.timestamp - center) <= trace_radius for center in trace_centers):
                 trace_reason = identity.last_match_reason if identity is not None else "bootstrap_pending"
                 pending = identity.provisional_match if identity is not None else None
