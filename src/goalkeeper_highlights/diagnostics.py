@@ -215,7 +215,7 @@ to detection, keeper identity, recovery, merge, routing or final classification.
     (debug_dir / "README_DEBUG.md").write_text(readme, encoding="utf-8")
 
     store.checkpoint()
-    return export_debug_archive(output, compact=True, archive_name=f"goalkeeper_highlights_debug_v{__version__}.zip")
+    return export_split_debug_archives(output, compact=True)[0]
 
 
 def export_debug_archive(output: Path, *, compact: bool = True, archive_name: str | None = None, progress=None) -> Path:
@@ -248,3 +248,94 @@ def export_debug_archive(output: Path, *, compact: bool = True, archive_name: st
     finally:
         temporary.unlink(missing_ok=True)
     return archive
+
+
+def export_split_debug_archives(output: Path, *, compact: bool = True, max_image_bytes: int = 20_000_000, progress=None) -> list[Path]:
+    """Export independent archives; keep database and sidecars together."""
+    from io import BytesIO
+    from PIL import Image
+    from tempfile import TemporaryDirectory
+
+    if not (output / "debug").is_dir():
+        raise ValueError(f"No existing debug directory: {output}")
+    if max_image_bytes < 1024:
+        raise ValueError("Image archive limit must be at least 1024 bytes")
+    excluded = {".zip", ".mp4", ".mov", ".mkv", ".avi", ".m4v", ".webm", ".tmp"}
+    paths = [p for p in sorted(output.rglob("*")) if p.is_file() and p.suffix.lower() not in excluded]
+    prefix = f"goalkeeper_highlights_debug_v{__version__}"
+    groups = {"diagnostics": [], "tracking": [], "images": []}
+    for path in paths:
+        rel = path.relative_to(output)
+        if rel.parts[:2] == ("debug", "qwen_inputs"):
+            groups["images"].append(path)
+        elif path.name.endswith((".sqlite3", ".sqlite3-wal", ".sqlite3-shm", ".db", ".db-wal", ".db-shm", ".sqlite", ".sqlite-wal", ".sqlite-shm")):
+            groups["tracking"].append(path)
+        else:
+            groups["diagnostics"].append(path)
+    completed = 0
+    def tick():
+        nonlocal completed
+        completed += 1
+        if progress:
+            progress(completed, len(paths))
+    names = []
+    with TemporaryDirectory(prefix="keeper-debug-") as temp:
+        staging = Path(temp)
+        for group in ("diagnostics", "tracking"):
+            if not groups[group]:
+                continue
+            name = f"{prefix}_{group}.zip"
+            with zipfile.ZipFile(staging / name, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+                for path in groups[group]:
+                    zf.write(path, path.relative_to(output).as_posix())
+                    tick()
+            names.append(name)
+        part = 0
+        batch = []
+        size = 22
+        def flush():
+            nonlocal part, batch, size
+            if not batch:
+                return
+            part += 1
+            name = f"{prefix}_qwen_images_{part:03d}.zip"
+            with zipfile.ZipFile(staging / name, "w", compression=zipfile.ZIP_STORED) as zf:
+                for member, payload in batch:
+                    zf.writestr(member, payload)
+            names.append(name)
+            batch, size = [], 22
+        for path in groups["images"]:
+            rel = path.relative_to(output)
+            if compact and path.suffix.lower() == ".png":
+                rel = rel.with_suffix(".jpg")
+                if (output / rel).exists():
+                    tick()
+                    continue
+                with Image.open(path) as image:
+                    buffer = BytesIO()
+                    image.convert("RGB").save(buffer, format="JPEG", quality=88, optimize=True, subsampling=0)
+                    payload = buffer.getvalue()
+            else:
+                payload = path.read_bytes()
+            member = rel.as_posix()
+            entry_size = len(payload) + 76 + 2 * len(member.encode("utf-8"))
+            if batch and size + entry_size > max_image_bytes:
+                flush()
+            batch.append((member, payload))
+            size += entry_size
+            tick()
+        flush()
+        # Copy to the output filesystem before replacing existing archives.
+        import shutil
+        for name in names:
+            target = output / name
+            temporary = target.with_suffix(".zip.tmp")
+            try:
+                shutil.copyfile(staging / name, temporary)
+                temporary.replace(target)
+            finally:
+                temporary.unlink(missing_ok=True)
+        for old in output.glob(f"{prefix}_qwen_images_*.zip"):
+            if old.name not in names:
+                old.unlink()
+    return [output / name for name in names]
