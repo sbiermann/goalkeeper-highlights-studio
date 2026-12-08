@@ -3,6 +3,14 @@
 - Separate diagnostics, tracking database and independently extractable image archives (20 MB target).
 - Apply split export to both analysis and debug-export.
 
+## 0.16.20
+
+- Separate keeper identity and multipart appearance profiles with protected reference and identity provenance.
+- Improve observed ball continuity, visual review and defensive corner proposals.
+- Require corroborated release evidence and adapt isolated clip boundaries.
+- Add cached detection replay via `--retrack-only` with database backup and timeline validation.
+- Unit tests: 328 passed on Windows; end-to-end video validation pending.
+
 ## v0.16.18 - compact debug export
 
 - Save debug image copies as JPEG without changing inference images.
