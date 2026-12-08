@@ -107,9 +107,14 @@ def run(
             progress_callback(0.96, "Klassifiziere Kandidaten")
         
         classification_started = time.perf_counter()
+        visual_debug = output / "debug" / "qwen_inputs"
+        if visual_debug.exists():
+            shutil.rmtree(visual_debug)
         classification_stats = classify(
             analysis_video, candidates, config,
             keeper_lookup=store.keeper_box_at,
+            ball_lookup=store.ball_box_at,
+            debug_dir=visual_debug if config.get("diagnostics", {}).get("enabled", True) else None,
             progress_callback=(lambda i, n, msg: progress_callback(0.96 + 0.02*i/max(1,n), f"Qwen {i}/{n}: {msg}")) if progress_callback else None,
         )
         timings["classification_seconds"] = time.perf_counter() - classification_started
@@ -168,7 +173,7 @@ def run(
                     future.result()
                     completed_jobs += 1
                     if progress_callback:
-                        progress_callback(0.96 + 0.025 * completed_jobs / max(1, len(futures)), f"Erstelle Clips {completed_jobs}/{len(futures)}")
+                        progress_callback(0.98 + 0.009 * completed_jobs / max(1, len(futures)), f"Erstelle Clips {completed_jobs}/{len(futures)}")
         timings["clip_creation_seconds"] = time.perf_counter() - clip_started
 
         final = output / "goalkeeper_highlights.mp4"
