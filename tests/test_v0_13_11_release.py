@@ -28,6 +28,7 @@ def test_controlled_release_punt():
         action_start=335.0, action_end=336.0,
         accepted=True,
         category="distribution",
+        ball_confidence=0.8,
         departure_speed=0.8,
         keeper_label="Keeper #1",
         min_normalized_distance=0.1,
@@ -92,6 +93,7 @@ def test_controlled_release_recovery():
         accepted=True, # MUST BE ACCEPTED FOR CHAINING/MERGING TEST
         recovery_candidate=True,
         category="distribution", # Release should be distribution category
+        ball_confidence=0.8,
         departure_speed=0.6,
         keeper_label="Keeper #1",
         min_normalized_distance=0.1,
@@ -152,6 +154,7 @@ def test_controlled_release_clamped():
         action_start=155.0, action_end=156.0,
         accepted=True,
         category="distribution",
+        ball_confidence=0.8,
         departure_speed=0.8,
         keeper_label="Keeper #1",
         min_normalized_distance=0.1,
@@ -217,6 +220,7 @@ def test_controlled_release_no_possession():
         action_start=110.0, action_end=111.0,
         accepted=True,
         category="distribution",
+        ball_confidence=0.8,
         departure_speed=0.8,
         keeper_label="Keeper #1",
         min_normalized_distance=0.1,
@@ -262,6 +266,7 @@ def test_controlled_release_different_keepers():
         action_start=110.0, action_end=111.0,
         accepted=True,
         category="distribution",
+        ball_confidence=0.8,
         departure_speed=0.8,
         keeper_label="Keeper #2", # DIFFERENT KEEPER
         min_normalized_distance=0.1,
