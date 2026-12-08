@@ -1,3 +1,10 @@
+## v0.16.15 - cached visual review and bounded inference
+
+- Add --reclassify-only to reuse cached candidates and regenerate exports.
+- Bound visual frame count and image tokens; release first-pass tensors before retry.
+- Distinguish weak continuation markers from corroborated continuation for compact windows.
+- Add regression tests; full video and GPU validation pending.
+
 ## v0.16.14 - general event review and compact action windows
 
 - Route uncertain recovery and sweep candidates to optional visual review, including previously rejected candidates.
