@@ -187,3 +187,18 @@ def test_visual_evidence_requires_tracking_and_specific_observation():
     apply_visual_decision(c, data, {})
     assert c.accepted
     assert c.score_breakdown["visual_decision_reason"] == "visual_contact_corroborated"
+
+
+def test_action_centered_review_and_evidence_normalization():
+    from goalkeeper_highlights.classification import review_timestamps, normalize_visual_evidence
+    for offset in (0, 100):
+        c = Candidate(offset, offset+30, offset+15, 0.3, 1)
+        times = review_timestamps(c, 8)
+        assert len(times) <= 8 and offset+15 in times
+        assert times == sorted(times)
+        assert sum(abs(t-offset-15) <= 1.5 for t in times) >= 5
+    data = {"goalkeeper_contact": False, "evidence": {"visible_no_contact": True}, "evidence_frames": [2]}
+    assert normalize_visual_evidence(data, 3)["evidence"] == "visible_no_contact"
+    assert normalize_visual_evidence(data, 1)["evidence"] == "unknown"
+    data["evidence"]["unknown"] = True
+    assert normalize_visual_evidence(data, 3)["evidence"] == "unknown"
