@@ -76,10 +76,17 @@ def run(
         detection_started = time.perf_counter()
         candidates = store.load_candidates() if config["runtime"]["resume"] and store.get_state("detection_complete", False) else []
         if retrack:
-            if not store.get_state("detection_complete", False):
-                raise ValueError("Cached detection is incomplete")
             import sqlite3
-            with sqlite3.connect(output / "analysis.before-retrack.sqlite3") as backup:
+            from contextlib import closing
+            backup_path = output / "analysis.before-retrack.sqlite3"
+            if not store.get_state("detection_complete", False):
+                if not backup_path.is_file():
+                    raise ValueError("Cached detection is incomplete and no replay backup exists")
+                with closing(sqlite3.connect(backup_path)) as backup:
+                    backup.backup(store.connection)
+                if not store.get_state("detection_complete", False):
+                    raise ValueError("Replay backup is incomplete")
+            with closing(sqlite3.connect(backup_path)) as backup:
                 store.connection.backup(backup)
             store.set_state("detection_complete", False)
             candidates = detect(analysis_video, duration, config, store=store, progress_callback=progress_callback, profiler=profiler)
