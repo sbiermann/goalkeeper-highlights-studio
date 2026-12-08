@@ -3886,14 +3886,21 @@ class _TrackRunner:
         self._callback_event_calls = {}
         self._tracker_update_accum_ms = 0.0
 
+        # Persistence is captured by Ultralytics callbacks at registration.
+        # Reset explicitly at source boundaries, never register persist=False.
+        if source_changed:
+            predictor = getattr(self.model, "predictor", None)
+            for tracker in getattr(predictor, "trackers", []):
+                tracker.reset()
+
         track_started = time.perf_counter()
         if self.mode == "legacy":
-            result = self.model.track(source=frame, persist=not source_changed, **self.kwargs)[0]
+            result = self.model.track(source=frame, persist=True, **self.kwargs)[0]
             self._wrap_callbacks()
             self._wrap_tracker_updates()
         else:
             if source_changed or not self._predictor_initialized or getattr(self.model, "predictor", None) is None:
-                result = self.model.track(source=frame, persist=False, **self.kwargs)[0]
+                result = self.model.track(source=frame, persist=True, **self.kwargs)[0]
                 self._predictor_initialized = True
                 self._wrap_callbacks()
                 self._wrap_tracker_updates()
