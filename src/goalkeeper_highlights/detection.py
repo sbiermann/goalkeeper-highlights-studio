@@ -67,16 +67,11 @@ def detect_controlled_release(candidate: Candidate, items: list[Candidate], clip
         
         if 0 <= gap <= search_window and other.keeper_label == candidate.keeper_label:
             # If the next event is a distribution or has strong departure, it's our release
-            if other.category == "distribution" or other.departure_speed >= min_departure:
+            if other.departure_speed >= min_departure and other.ball_confidence >= .25 and other.contact_frames >= 2:
                 res["controlled_release_detected"] = 1.0
                 res["controlled_release_time"] = other.action_end or other.trigger_time
                 return res
             
-            # If it's a generic recovery with some motion, it could be the release
-            if other.recovery_candidate and (other.departure_speed >= 0.25 or other.keeper_motion >= 0.2):
-                res["controlled_release_detected"] = 1.0
-                res["controlled_release_time"] = other.action_end or other.trigger_time
-                return res
                 
     return res
 
@@ -246,13 +241,13 @@ def find_recovery_distribution_continuation(candidate: Candidate, items: list[Ca
         gap = other_start - anchor
         
         # Must be in future, within search window, and not too huge a gap between actual actions
-        if 0 <= gap <= search_window:
+        if 0 <= gap <= min(search_window, max_gap):
             # Same keeper check
             if other.keeper_label != candidate.keeper_label:
                 continue
                 
             # Category check
-            is_dist = other.category in distribution_categories or other.departure_speed >= 0.35
+            is_dist = (other.category in distribution_categories or other.departure_speed >= 0.35) and other.ball_confidence >= .25 and other.contact_frames >= 2 and other.departure_speed >= .15
             
             if is_dist:
                 # If rejected, only use if explicitly allowed
@@ -324,7 +319,7 @@ def is_valid_recovery_continuation(candidate: Candidate, clips_cfg: dict[str, An
     ) and (
         ball_confidence >= min_ball_confidence or interaction_score >= min_interaction
     )
-    variant_d = has_distribution_signal
+    variant_d = has_distribution_signal and ball_confidence >= min_ball_confidence and contact_frames >= min_contact_frames and departure >= min_dynamic_signal
 
     valid = (variant_a or variant_b or variant_c or variant_d) and not weak_signature
     if require_ball_dynamics and not has_distribution_signal and not variant_b and not has_ball_dynamics:
