@@ -121,6 +121,9 @@ class TerminalProgress:
                 details.append(f"{match.group(1)}/{match.group(2)}")
         elif message.startswith("Füge Highlights"):
             phase = "Gesamtvideo"
+        elif message.startswith("Qwen "):
+            phase = "Qwen"
+            details.append(message[5:])
         elif message.startswith("Klassifiziere"):
             phase = "Auswahl"
         elif message.startswith("Fertig"):
