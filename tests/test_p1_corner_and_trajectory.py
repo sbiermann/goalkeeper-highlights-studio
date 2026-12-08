@@ -39,3 +39,22 @@ def test_review_samples_contact_and_action_boundaries():
     assert len(timestamps) == 8
     assert {10., 17., 20., 35., 50.}.issubset(timestamps)
     assert timestamps == sorted(set(timestamps))
+
+
+def test_calibration_handles_opencv_line_shapes(monkeypatch):
+    import numpy as np
+    from goalkeeper_highlights import corner_detection as module
+    from goalkeeper_highlights.models import Box
+
+    frame = np.zeros((100, 200, 3), dtype=np.uint8)
+    keeper = Box(90, 40, 110, 70, .9, 0, 1)
+    for shape in [(2, 4), (2, 1, 4)]:
+        lines = np.array([[10, 50, 60, 50], [10, 50, 10, 90]]).reshape(shape)
+        monkeypatch.setattr(module.cv2, "HoughLinesP", lambda *a, **kw: lines)
+        detector = module.DefensiveCornerDetector({}, 200, 100, 30)
+        detector.calibrate(1., frame, keeper)
+        detector.calibrate(2., frame, keeper)
+        assert detector.auto_regions
+    monkeypatch.setattr(module.cv2, "HoughLinesP", lambda *a, **kw: np.array([1]))
+    detector.calibrate(3., frame, keeper)
+    assert not detector.auto_regions
