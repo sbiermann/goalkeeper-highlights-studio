@@ -1,3 +1,10 @@
+## v0.16.14 - general event review and compact action windows
+
+- Route uncertain recovery and sweep candidates to optional visual review, including previously rejected candidates.
+- Allow visually confirmed defending corners without goalkeeper contact when Qwen is enabled.
+- Trim excess context around isolated observed actions while preserving merged phases and possession.
+- No recording-specific overrides. Real-match validation pending.
+
 ## v0.16.13 - remove recording-specific review overrides
 
 - Remove the recording-specific review-feedback hook and hardcoded per-event accept/reject and trim overrides introduced in v0.16.11 and v0.16.12.
