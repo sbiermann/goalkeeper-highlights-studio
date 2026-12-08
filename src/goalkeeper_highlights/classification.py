@@ -16,21 +16,20 @@ from .models import Candidate
 
 
 def review_timestamps(candidate: Candidate, count: int) -> list[float]:
+    """Reserve context frames without diluting the local action sequence."""
     count = max(3, count)
     center = min(candidate.end, max(candidate.start, candidate.trigger_time))
     lo, hi = max(candidate.start, center-1.5), min(candidate.end, center+1.5)
-    if candidate.start <= candidate.action_start <= center <= candidate.action_end <= candidate.end:
-        lo = min(lo, candidate.action_start)
-        hi = max(hi, candidate.action_end)
-    values = [candidate.start, candidate.end, center]
-    values.extend(np.linspace(lo, hi, count-2).tolist())
-    unique = sorted(set(values))
-    while len(unique) > count:
-        removable = [i for i in range(1,len(unique)-1) if unique[i] != center]
-        if not removable:
+    values = {candidate.start, candidate.end, center}
+    local = sorted(np.linspace(lo, hi, max(3, count*2)).tolist(),
+                   key=lambda t: abs(t-center))
+    # Spread local samples across both sides of the trigger.
+    targets = np.linspace(lo, hi, max(2, count-2)).tolist()
+    for t in targets + local:
+        if len(values) >= count:
             break
-        del unique[min(removable, key=lambda i: min(unique[i]-unique[i-1], unique[i+1]-unique[i]))]
-    return unique
+        values.add(float(t))
+    return sorted(values)
 
 
 def extract_frames(video, candidate: Candidate, count: int, keeper_lookup=None, ball_lookup=None, debug_dir=None) -> list[Image.Image]:
