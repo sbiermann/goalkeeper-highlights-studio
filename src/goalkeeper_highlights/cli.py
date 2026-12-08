@@ -247,17 +247,18 @@ def main() -> int:
         return 2
     video = args.video.expanduser().resolve()
     if args.command == "debug-export":
-        from .diagnostics import export_debug_archive
+        from .diagnostics import export_split_debug_archives
         output = args.output.expanduser().resolve() if args.output else (video if (video / "debug").is_dir() else video.with_name(video.stem + "_goalkeeper_highlights"))
         progress = TerminalProgress()
         try:
-            archive = export_debug_archive(output, compact=args.compact, progress=lambda i,n: progress.update(i/max(1,n), f"Debug-Export {i}/{n}"))
+            archives = export_split_debug_archives(output, compact=args.compact, progress=lambda i,n: progress.update(i/max(1,n), f"Debug-Export {i}/{n}"))
         except Exception as exc:
             print(f"\nFEHLER: {exc}", file=sys.stderr)
             return 1
         finally:
             progress.close()
-        print(f"Debug-ZIP: {archive} ({archive.stat().st_size / 1024**2:.1f} MiB)")
+        for archive in archives:
+            print(f"Debug-ZIP: {archive} ({archive.stat().st_size / 1_000_000:.1f} MB)")
         return 0
     if not video.exists():
         print(f"Source not found: {video}", file=sys.stderr)
