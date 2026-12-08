@@ -36,13 +36,13 @@ class KeeperIdentity:
     score. ByteTrack IDs are treated as temporary implementation details.
     """
 
-    def __init__(self, frame: np.ndarray, box: Box, cfg: dict, width: int, height: int) -> None:
+    def __init__(self, frame: np.ndarray, box: Box, cfg: dict, width: int, height: int, *, reference_profile: np.ndarray | None = None) -> None:
         self.cfg = cfg
         self.width = width
         self.height = height
         self.track_id = box.track_id
         self.last_box = box
-        self.reference_hist = _appearance_histogram(frame, box)
+        self.reference_hist = reference_profile.copy() if reference_profile is not None else _appearance_histogram(frame, box)
         self.anchor_hist = self.reference_hist.copy() if self.reference_hist is not None else None
         self.last_seen_timestamp = 0.0
         self.velocity = (0.0, 0.0)
