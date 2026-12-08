@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Callable
 
-from .classification import classify
+from .classification import classify, refine_compact_windows
 from .detection import clamp_clip_windows_to_sources, detect
 from .diagnostics import create_debug_package
 from .profiling import PerformanceProfiler
@@ -89,6 +89,7 @@ def run(
         timings.update(classification_stats)
         
         clips_cfg = config["clips"]
+        refine_compact_windows(candidates, clips_cfg)
         clamp_clip_windows_to_sources(candidates, source_manifest, clips_cfg)
         store.replace_candidates(candidates)
 
