@@ -234,7 +234,7 @@ class AnalysisStore:
 
     def keeper_identity_timeline(self) -> list[dict[str, Any]]:
         rows = self.connection.execute(
-            "SELECT frame_index,timestamp,keeper_track_id,person_count,ball_count FROM frames ORDER BY timestamp"
+            "SELECT frame_index,timestamp,keeper_track_id,person_count,ball_count,keeper_identity_status,keeper_identity_confidence,keeper_identity_reason,keeper_logical_id FROM frames ORDER BY timestamp"
         ).fetchall()
         return [dict(row) for row in rows]
 
