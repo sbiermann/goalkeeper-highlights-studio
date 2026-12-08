@@ -238,7 +238,7 @@ def classify(video, candidates: list[Candidate], config: dict) -> dict[str, floa
                     "Die Bilder sind chronologisch und stammen von einer festen Kamera hinter dem Tor. "
                     "Beurteile, ob der Torwart aktiv mit dem Ball interagiert oder ob ein Eckball auf sein Tor ausgeführt wird. Ein Eckball erfordert sichtbare Ausführung von der Ecke und die Zuordnung zum verteidigten Tor; bei Unsicherheit defending_corner=false. "
                     "Eine bloße Ballnähe, ein Spieler vor dem Torwart oder ein vorbeifliegender Ball gelten NICHT als Kontakt. "
-                    "Erlaubte Kategorien: save, catch, punch, clearance, pass, goal_kick, throw, dribble, other, none. "
+                    "Erlaubte Kategorien: save, catch, punch, clearance, pass, goal_kick, throw, dribble, corner_kick, other, none. "
                     "Gib außerdem einen quality_score für die Eignung als Torwart-Highlight an. "
                     "Antworte ausschließlich als JSON: "
                     '{"goalkeeper_contact":true,"category":"save|catch|punch|clearance|pass|goal_kick|throw|dribble|corner_kick|other|none",'
@@ -340,7 +340,6 @@ def classify(video, candidates: list[Candidate], config: dict) -> dict[str, floa
             if candidate.qwen_first_pass_called and candidate.qwen_first_pass_seconds == 0.0:
                 candidate.qwen_first_pass_seconds = time.perf_counter() - first_pass_started
                 stats["qwen_first_pass_seconds"] = float(stats["qwen_first_pass_seconds"]) + candidate.qwen_first_pass_seconds
-            candidate.category = "qwen_error"
             candidate.description = f"Qwen-Fehler; heuristische Entscheidung bleibt erhalten: {exc}"
             candidate.quality_score = candidate.heuristic_score
             candidate.qwen_raw = str(exc)
