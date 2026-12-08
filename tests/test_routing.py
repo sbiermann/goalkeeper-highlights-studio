@@ -169,3 +169,21 @@ def test_reclassify_cli_flag():
     from goalkeeper_highlights.cli import parser
     args = parser().parse_args(["analyze", "video.mp4", "--reclassify-only", "--qwen"])
     assert args.reclassify_only and args.qwen and not args.overwrite
+
+
+def test_visual_evidence_requires_tracking_and_specific_observation():
+    from goalkeeper_highlights.classification import apply_visual_decision
+    data = {"goalkeeper_contact": True, "category": "save", "confidence": 0.95,
+            "evidence": "visible_contact", "evidence_frames": [2]}
+    c = Candidate(0, 10, 5, 0.3, 1, accepted=False)
+    apply_visual_decision(c, data, {})
+    assert not c.accepted
+    c.identity_confidence = 0.8
+    c.ball_confidence = 0.7
+    c.contact_frames = 3
+    c.departure_speed = 0.5
+    apply_visual_decision(c, data, {}, repeated=True)
+    assert not c.accepted
+    apply_visual_decision(c, data, {})
+    assert c.accepted
+    assert c.score_breakdown["visual_decision_reason"] == "visual_contact_corroborated"
