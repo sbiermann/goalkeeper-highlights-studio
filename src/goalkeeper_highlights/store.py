@@ -90,6 +90,15 @@ class AnalysisStore:
             );
             """
         )
+        columns = {row[1] for row in self.connection.execute("PRAGMA table_info(frames)")}
+        for name, definition in (
+            ("keeper_identity_status", "TEXT NOT NULL DEFAULT 'legacy'"),
+            ("keeper_identity_confidence", "REAL"),
+            ("keeper_identity_reason", "TEXT"),
+            ("keeper_logical_id", "INTEGER"),
+        ):
+            if name not in columns:
+                self.connection.execute(f"ALTER TABLE frames ADD COLUMN {name} {definition}")
         self.connection.commit()
 
     def close(self) -> None:
@@ -138,12 +147,16 @@ class AnalysisStore:
 
     def append_frames(self, rows: Iterable[tuple]) -> None:
         self.connection.executemany(
-            """INSERT INTO frames(frame_index,timestamp,detection_count,person_count,ball_count,keeper_track_id)
-               VALUES(?,?,?,?,?,?) ON CONFLICT(frame_index) DO UPDATE SET
+            """INSERT INTO frames(frame_index,timestamp,detection_count,person_count,ball_count,keeper_track_id,keeper_identity_status,keeper_identity_confidence,keeper_identity_reason,keeper_logical_id)
+               VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(frame_index) DO UPDATE SET
                timestamp=excluded.timestamp,detection_count=excluded.detection_count,
                person_count=excluded.person_count,ball_count=excluded.ball_count,
-               keeper_track_id=excluded.keeper_track_id""",
-            rows,
+               keeper_track_id=excluded.keeper_track_id,
+               keeper_identity_status=excluded.keeper_identity_status,
+               keeper_identity_confidence=excluded.keeper_identity_confidence,
+               keeper_identity_reason=excluded.keeper_identity_reason,
+               keeper_logical_id=excluded.keeper_logical_id""",
+            (tuple(row) + ('legacy', None, None, None) if len(row) == 6 else row for row in rows),
         )
         self.connection.commit()
 
@@ -171,7 +184,7 @@ class AnalysisStore:
             cursor = self.connection.execute(
                 """
                 UPDATE frames
-                   SET keeper_track_id=?
+                   SET keeper_track_id=?, keeper_identity_status='backfilled'
                  WHERE timestamp <= ?
                    AND keeper_track_id IS NULL
                    AND EXISTS (
@@ -197,7 +210,7 @@ class AnalysisStore:
         row = self.connection.execute(
             """SELECT d.x1,d.y1,d.x2,d.y2 FROM frames f
                JOIN detections d ON d.frame_index=f.frame_index AND d.track_id=f.keeper_track_id AND d.class_id=0
-               WHERE f.timestamp BETWEEN ? AND ?
+               WHERE f.timestamp BETWEEN ? AND ? AND f.keeper_identity_status IN ('confirmed','legacy')
                ORDER BY ABS(f.timestamp-?), d.confidence DESC LIMIT 1""",
             (timestamp-0.15, timestamp+0.15, timestamp),
         ).fetchone()
@@ -213,6 +226,7 @@ class AnalysisStore:
             FROM frames f
             JOIN detections k ON k.frame_index=f.frame_index AND k.class_id=0 AND k.track_id=f.keeper_track_id
             JOIN detections b ON b.frame_index=f.frame_index AND b.class_id=32
+            WHERE f.keeper_identity_status IN ('confirmed','legacy')
             ORDER BY f.timestamp, b.confidence DESC
             """
         ).fetchall()
