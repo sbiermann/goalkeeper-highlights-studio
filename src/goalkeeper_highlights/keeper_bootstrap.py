@@ -290,9 +290,22 @@ class AutomaticGoalkeeperDetector:
             "selection_failure_reason": "" if selected else ("insufficient_margin" if margin < float(self.cfg.get("bootstrap_min_margin", .035)) else "insufficient_confidence"),
         }
         self.selected_profile = None
-        if selected and evidence.histograms:
-            samples = evidence.histograms
-            medoid = min(samples, key=lambda h: sum(_hist_distance(h, other) for other in samples))
-            inliers = [h for h in samples if _hist_distance(h, medoid) <= .30]
-            self.selected_profile = np.mean(np.stack(inliers), axis=0).astype(np.float32)
+        if selected:
+            samples = [h for segment in best["member_segment_ids"]
+                       for h in self.tracks[segment].histograms]
+            if samples:
+                medoid = min(samples, key=lambda h: sum(_hist_distance(h, other) for other in samples))
+                inliers = [h for h in samples if _hist_distance(h, medoid) <= .30]
+            else:
+                inliers = []
+            minimum = max(3, int(self.cfg.get("bootstrap_anchor_min_samples", 3)))
+            if len(inliers) >= minimum and len(inliers) >= .7 * len(samples):
+                self.selected_profile = np.mean(np.stack(inliers), axis=0).astype(np.float32)
+            else:
+                selected = False
+                result.update(selected=False, selected_track_id=None,
+                              automatic_selection_deferred=True, selection_confirmed_at=None,
+                              selection_failure_reason="inconsistent_anchor_samples")
+            result["anchor_samples"] = len(samples)
+            result["anchor_inliers"] = len(inliers)
         return (evidence.last_box if selected else None), (evidence.last_frame if selected else None), result
