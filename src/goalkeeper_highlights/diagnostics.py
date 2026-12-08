@@ -138,6 +138,8 @@ def create_debug_package(output: Path, candidates: list[Candidate], timings: dic
     (debug_dir / "extended_recovery_analysis.json").write_text(json.dumps(extended, indent=2, ensure_ascii=False), encoding="utf-8")
 
     # V16.0.2: decision-boundary trace, not just final persisted keeper track.
+    health = get_state("keeper_identity_health", {}) or {}
+    (debug_dir / "keeper_identity_health.json").write_text(json.dumps(health, indent=2, ensure_ascii=False), encoding="utf-8")
     identity_trace = get_state("keeper_identity_trace", []) or []
     (debug_dir / "keeper_identity_decision_trace.json").write_text(
         json.dumps(identity_trace, indent=2, ensure_ascii=False), encoding="utf-8"
