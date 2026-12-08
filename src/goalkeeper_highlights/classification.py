@@ -204,24 +204,29 @@ def classify(video, candidates: list[Candidate], config: dict) -> dict[str, floa
                 continue
             # MEDIUM continues to Qwen
 
-        if not model_loaded:
-            from transformers import AutoProcessor, BitsAndBytesConfig, Qwen2_5_VLForConditionalGeneration
-            kwargs: dict[str, Any] = {
-                "device_map": "auto",
-                "low_cpu_mem_usage": True,
-                "torch_dtype": torch.float16 if torch.cuda.is_available() else torch.float32,
-            }
-            if torch.cuda.is_available() and cfg.get("use_4bit", True):
-                kwargs["quantization_config"] = BitsAndBytesConfig(
-                    load_in_4bit=True,
-                    bnb_4bit_quant_type="nf4",
-                    bnb_4bit_use_double_quant=True,
-                    bnb_4bit_compute_dtype=torch.float16,
-                )
-            processor = AutoProcessor.from_pretrained(cfg["model"], min_pixels=256 * 28 * 28, max_pixels=768 * 28 * 28)
-            model = Qwen2_5_VLForConditionalGeneration.from_pretrained(cfg["model"], **kwargs).eval()
-            device = next(model.parameters()).device
-            model_loaded = True
+        try:
+            if not model_loaded:
+                from transformers import AutoProcessor, BitsAndBytesConfig, Qwen2_5_VLForConditionalGeneration
+                kwargs: dict[str, Any] = {
+                    "device_map": "auto",
+                    "low_cpu_mem_usage": True,
+                    "torch_dtype": torch.float16 if torch.cuda.is_available() else torch.float32,
+                }
+                if torch.cuda.is_available() and cfg.get("use_4bit", True):
+                    kwargs["quantization_config"] = BitsAndBytesConfig(
+                        load_in_4bit=True,
+                        bnb_4bit_quant_type="nf4",
+                        bnb_4bit_use_double_quant=True,
+                        bnb_4bit_compute_dtype=torch.float16,
+                    )
+                processor = AutoProcessor.from_pretrained(cfg["model"], min_pixels=256 * 28 * 28, max_pixels=768 * 28 * 28)
+                model = Qwen2_5_VLForConditionalGeneration.from_pretrained(cfg["model"], **kwargs).eval()
+                device = next(model.parameters()).device
+                model_loaded = True
+        except Exception as exc:
+            stats["qwen_model_load_failed"] = 1
+            candidate.qwen_raw = str(exc)
+            break
 
         if bool(config.get("runtime", {}).get("verbose_console", False)):
             print(f"Qwen {index}/{len(candidates)} at {candidate.trigger_time:.1f}s (category={candidate.routing_category})")
@@ -320,6 +325,8 @@ def classify(video, candidates: list[Candidate], config: dict) -> dict[str, floa
 
             corner = corner and bool(cfg.get("allow_defending_corners", False))
             candidate.category = str(data.get("category", "other" if contact else "none"))
+            if candidate.category == "corner_kick" and not corner:
+                contact = False
             candidate.confidence = qwen_confidence
             candidate.description = str(data.get("description", ""))
             candidate.qwen_raw = raw
