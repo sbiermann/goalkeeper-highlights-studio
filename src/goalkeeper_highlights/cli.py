@@ -35,6 +35,7 @@ def parser() -> argparse.ArgumentParser:
     analyze = sub.add_parser("analyze", help="Run the complete analysis pipeline")
     _common(analyze)
     analyze.add_argument("--overwrite", action="store_true")
+    analyze.add_argument("--retrack-only", action="store_true", help="Replay cached detections without YOLO inference")
     analyze.add_argument("--reclassify-only", action="store_true", help="Reuse cached detection and regenerate clips")
     analyze.add_argument("--qwen", action=argparse.BooleanOptionalAction, default=None)
     analyze.add_argument("--max-candidates", type=int)
@@ -317,6 +318,10 @@ def main() -> int:
             if isinstance(diff, dict):
                 print(f"  Diff zur Baseline: {diff.get('improvement_percent', 0.0):.2f}%")
         else:
+            if args.retrack_only:
+                if args.reclassify_only or args.overwrite or args.rebuild_highlights_only or args.duration is not None:
+                    raise ValueError("--retrack-only requires a complete existing analysis")
+                cfg.setdefault("runtime", {})["retrack_only"] = True
             if args.reclassify_only and (args.overwrite or args.rebuild_highlights_only or args.duration is not None):
                 raise ValueError("--reclassify-only requires an existing full analysis and cannot be combined with overwrite, duration or rebuild")
             if args.reclassify_only:
