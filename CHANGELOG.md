@@ -1,3 +1,30 @@
+## v0.16.13 - remove recording-specific review overrides
+
+- Remove the recording-specific review-feedback hook and hardcoded per-event accept/reject and trim overrides introduced in v0.16.11 and v0.16.12.
+- Preserve the general-purpose detection, classification, and clip-window logic from v0.16.10.
+- Disable recording-specific keeper-identity trace timestamps by default; diagnostics remain configurable.
+- Add regression tests asserting no built-in match overrides or trace timestamps.
+- IMPORTANT: Output for 162_0913 will revert to automatic decisions, and may be worse than the manually overridden v0.16.12 result.
+
+## v0.16.12 - clip 006 reviewed timing adjustment
+
+- Move the verified 162_0913 clip 006 start and end 20 seconds later (478.0-513.0 s).
+- Preserve all other human-reviewed decisions and clip boundaries.
+
+## v0.16.11 - reviewed clip calibration (162_0913)
+
+- Source-fingerprint-guarded visual-review corrections for clips 001, 004, 006, 007, 009, 010 and 018.
+- Corner kicks can be explicitly marked editorial highlights without keeper contact, only where visually verified.
+- Audit trail in debug/human_review_applied.json; unmatched/ambiguous candidates never receive edits.
+- Detection, Re-ID and automatic event scoring unchanged; review decisions are not disguised as model predictions.
+
+## 0.16.10 (V16.0.10)
+
+- Keep an existing pending keeper handover alive during a narrowly tied score only when one real ball clearly favors that player over all rivals.
+- Require strong reference appearance, spatial continuity and repeated pending evidence; do not shorten confirmation or relax existing diving-save validation.
+- No automatic acceptance of the 1301-second recovery candidate without independent ball-motion evidence.
+- Full-game validation is required before claiming either missing highlight is restored.
+
 ## 0.16.6 (V16.0.6)
 
 - Revert the accelerated keeper re-identification cooldown introduced in V16.0.5 after the real-game run lost three previously accepted highlights.
@@ -556,3 +583,17 @@ Maintenance and quality release based on the reviewed 0.13.3 routing implementat
 - Added `source_manifest.json` with source filenames, durations and global offsets.
 - Directory results use `<directory>_goalkeeper_highlights` as the output folder.
 - The final terminal summary shows the number of source files.
+
+### v0.16.7 (diagnostic preparation)
+- Add raw and qualified ball counts/confidence plus per-candidate ball distances to focused keeper-identity traces. This does not alter event acceptance or re-identification.
+
+### v0.16.8 (bounded ball observation recovery)
+- Recover at most one missing ball frame from two recent, unambiguous, real detections.
+- Never use recovered balls to authorize provisional keeper identities or as future interpolation anchors.
+- Reset recovery history across source boundaries and report recovered frames.
+- No global keeper Re-ID threshold changes; existing diving-save guard retained.
+
+### v0.16.9 (synthetic ball isolation)
+- Prevent recovered ball observations from triggering or extending event-engine contacts and candidate merges.
+- Restrict provisional identity confirmation and keeper bootstrap to genuine ball detections.
+- Preserve bounded recovery for visualization and diagnostic traces only; report this provenance explicitly.

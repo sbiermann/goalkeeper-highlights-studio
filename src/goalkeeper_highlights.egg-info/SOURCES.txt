@@ -17,6 +17,7 @@ src/goalkeeper_highlights/models.py
 src/goalkeeper_highlights/pipeline.py
 src/goalkeeper_highlights/profiling.py
 src/goalkeeper_highlights/reporting.py
+src/goalkeeper_highlights/review_feedback.py
 src/goalkeeper_highlights/server.py
 src/goalkeeper_highlights/sources.py
 src/goalkeeper_highlights/store.py
@@ -67,10 +68,14 @@ tests/test_v15_0_1_validation.py
 tests/test_v15_0_3_stabilization.py
 tests/test_v15_0_4_stabilization.py
 tests/test_v15_validation.py
+tests/test_v16_0_10_ball_pending.py
+tests/test_v16_0_11_review_feedback.py
 tests/test_v16_0_2_identity_trace.py
 tests/test_v16_0_3_guardrails.py
 tests/test_v16_0_4_reference.py
 tests/test_v16_0_5_targeted.py
+tests/test_v16_0_8_ball_recovery.py
+tests/test_v16_0_9_recovery_isolation.py
 tests/test_v16_keeper_identity.py
 tests/test_video.py
 tests/test_virtual_timeline.py

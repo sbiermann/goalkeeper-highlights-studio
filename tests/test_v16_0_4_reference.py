@@ -24,4 +24,4 @@ def test_spdx_license_metadata():
     import tomllib
     project = tomllib.loads((Path(__file__).resolve().parents[1] / "pyproject.toml").read_text())["project"]
     assert project["license"] == "Apache-2.0"
-    assert project["version"] in {"0.16.4", "0.16.5", "0.16.6"}
+    assert tuple(map(int, project["version"].split("."))) >= (0, 16, 4)

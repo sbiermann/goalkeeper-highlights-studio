@@ -91,6 +91,15 @@ keeper:
   reid_keep_confidence: 0.50
   reid_switch_margin: 0.12
   reid_pending_hysteresis_enabled: true
+  # V16.0.10: narrowly corroborate an already pending keeper with a real ball.
+  # Does not shorten confirmation or override the original identity checks.
+  reid_ball_assisted_pending_enabled: true
+  reid_ball_pending_min_score: 0.72
+  reid_ball_pending_min_reference: 0.70
+  reid_ball_pending_min_continuity: 0.90
+  reid_ball_pending_max_score_deficit: 0.02
+  reid_ball_pending_max_distance: 0.65
+  reid_ball_pending_min_separation: 0.55
   reid_pending_hysteresis_min_continuity: 0.80
   reid_pending_hysteresis_min_rival_separation: 0.50
   reid_pending_hysteresis_max_score_deficit: 0.025
@@ -402,8 +411,8 @@ event_engine:
 # Diagnostic-only analysis for finding missed goalkeeper saves.
 # It does not alter acceptance or classification decisions.
 diagnostics:
-  # V16.0.2 temporary focus points (seconds of combined video); set [] to disable.
-  keeper_identity_trace_centers: [288.40, 613.52, 772.00, 1301.20, 1318.48, 1965.68]
+  # Optional seconds of combined video for focused troubleshooting.
+  keeper_identity_trace_centers: []
   keeper_identity_trace_radius_seconds: 15.0
   enabled: true
   window_seconds: 2.0

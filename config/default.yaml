@@ -398,8 +398,8 @@ event_engine:
 # Diagnostic-only analysis for finding missed goalkeeper saves.
 # It does not alter acceptance or classification decisions.
 diagnostics:
-  # V16.0.2 temporary focus points (seconds of combined video); set [] to disable.
-  keeper_identity_trace_centers: [288.40, 613.52, 772.00, 1301.20, 1318.48, 1965.68]
+  # Optional seconds of combined video for focused troubleshooting.
+  keeper_identity_trace_centers: []
   keeper_identity_trace_radius_seconds: 15.0
   enabled: true
   window_seconds: 2.0

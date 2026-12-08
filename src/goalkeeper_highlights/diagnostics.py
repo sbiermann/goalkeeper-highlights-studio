@@ -144,6 +144,7 @@ def create_debug_package(output: Path, candidates: list[Candidate], timings: dic
     )
     with (debug_dir / "keeper_identity_decision_trace.csv").open("w", newline="", encoding="utf-8-sig") as handle:
         fields = ["timestamp", "source_index", "frame_index", "person_count", "ball_count",
+                  "raw_ball_count", "raw_ball_max_confidence", "candidate_ball_distances",
                   "keeper_track_id", "stable_track_id", "identity_source", "identity_reason",
                   "identity_confidence", "minimum_identity_confidence", "passed_event_gate",
                   "ball_sent_to_engine", "nearest_ball_distance", "pending_track_id", "pending_count",
@@ -152,7 +153,7 @@ def create_debug_package(output: Path, candidates: list[Candidate], timings: dic
         writer = csv.DictWriter(handle, fieldnames=fields)
         writer.writeheader()
         for entry in identity_trace:
-            writer.writerow({key: json.dumps(entry[key], ensure_ascii=False) if isinstance(entry.get(key), list)
+            writer.writerow({key: json.dumps(entry[key], ensure_ascii=False) if isinstance(entry.get(key), (list, dict))
                              else entry.get(key) for key in fields})
 
     timeline = store.keeper_identity_timeline() if hasattr(store, "keeper_identity_timeline") else []

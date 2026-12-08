@@ -633,6 +633,32 @@ def normalized_distance(ball: Box, keeper: Box) -> float:
     return math.hypot(dx, dy) / keeper.diagonal
 
 
+def recover_ball_one_frame(
+    history: list[tuple[float, Box]], timestamp: float, *, max_gap: float = 0.35
+) -> Box | None:
+    """Extrapolate one missing ball observation from two real, recent detections.
+
+    No long-range extrapolation, and never extrapolate from a single detection.
+    The caller must prevent repeated synthetic observations from entering history.
+    """
+    if len(history) < 2:
+        return None
+    (t0, b0), (t1, b1) = history[-2:]
+    dt, missing = t1 - t0, timestamp - t1
+    if not (0.01 <= dt <= max_gap and 0.0 < missing <= max_gap):
+        return None
+    if b0.confidence < 0.35 or b1.confidence < 0.35:
+        return None
+    vx = (b1.center[0] - b0.center[0]) / dt
+    vy = (b1.center[1] - b0.center[1]) / dt
+    # Fast motion across the image is usually a detection/track mismatch.
+    if math.hypot(vx * missing, vy * missing) > 2.0 * max(b1.diagonal, 1.0):
+        return None
+    dx, dy = vx * missing, vy * missing
+    return Box(b1.x1 + dx, b1.y1 + dy, b1.x2 + dx, b1.y2 + dy,
+               min(b0.confidence, b1.confidence) * 0.55, SPORTS_BALL_CLASS, None)
+
+
 def merge_candidates(items: list[Candidate], gap: float, duration: float, *, max_weak_recovery_action_span: float = 24.0) -> list[Candidate]:
     if not items:
         return []
@@ -3835,7 +3861,7 @@ class KeeperIdentity:
             }))
         return sorted(scored, key=lambda item: item[0], reverse=True)
 
-    def match(self, frame: np.ndarray, persons: list[Box], timestamp: float) -> KeeperMatch | None:
+    def match(self, frame: np.ndarray, persons: list[Box], timestamp: float, balls: list[Box] | None = None) -> KeeperMatch | None:
         self.provisional_match = None
         if not persons:
             self.last_ranked_candidates = []
@@ -3885,6 +3911,29 @@ class KeeperIdentity:
                 / max(pending[1].diagonal, 1.0)
                 if pending is not None else 0.0
             )
+            # V16.0.10: An already pending identity may survive a close score tie
+            # when an independently detected ball is much closer to that player
+            # than to any rival. This only preserves the confirmation streak;
+            # it NEVER confirms a keeper early or bypasses appearance checks.
+            # Require repeated pending evidence and strong visual agreement to
+            # avoid the broad identity regression seen in V16.0.5.
+            ball_assisted_pending = False
+            if (bool(self.cfg.get("reid_ball_assisted_pending_enabled", True))
+                    and pending is not None and self.pending_count >= 2
+                    and balls and score - pending[0] <= float(self.cfg.get("reid_ball_pending_max_score_deficit", 0.02))
+                    and pending[0] >= float(self.cfg.get("reid_ball_pending_min_score", 0.72))
+                    and pending[2]["reference_colour"] >= float(self.cfg.get("reid_ball_pending_min_reference", 0.70))
+                    and pending[2]["continuity"] >= float(self.cfg.get("reid_ball_pending_min_continuity", 0.90))):
+                # One unambiguous, real ball; synthetic observations are excluded
+                # by the caller. Compare the *same* ball against every rival.
+                if len(balls) == 1:
+                    pending_distance = normalized_distance(balls[0], pending[1])
+                    rival_distances = [normalized_distance(balls[0], item[1]) for item in scored
+                                       if item[1].track_id != pending[1].track_id]
+                    if (pending_distance <= float(self.cfg.get("reid_ball_pending_max_distance", 0.65))
+                            and rival_distances
+                            and min(rival_distances) - pending_distance >= float(self.cfg.get("reid_ball_pending_min_separation", 0.55))):
+                        ball_assisted_pending = True
             if (bool(self.cfg.get("reid_pending_hysteresis_enabled", True))
                     and pending is not None and self.pending_count > 0
                     and rival_separation >= float(self.cfg.get("reid_pending_hysteresis_min_rival_separation", 0.50))
@@ -3894,6 +3943,9 @@ class KeeperIdentity:
                     and pending[2]["continuity"] >= min_continuity):
                 score, best, components = pending
                 self.last_match_reason = "pending_hysteresis"
+            elif ball_assisted_pending:
+                score, best, components = pending
+                self.last_match_reason = "pending_ball_hysteresis"
             else:
                 self.pending_track_id, self.pending_count = None, 0
                 self.last_match_reason = "ambiguous_candidates"
@@ -4345,6 +4397,8 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
     reid_verbose = bool(keeper_cfg.get("reid_verbose_console", False))
     confidence_lock_after = max(0.0, float(keeper_cfg.get("confidence_lock_after_seconds", 30.0)))
     last_keeper: Optional[Box] = None
+    real_ball_history: list[tuple[float, Box]] = []
+    last_recovered_ball_at = -999.0
     interactive_done = False
     interactive_wait_seconds = 0.0
     candidates: list[Candidate] = []
@@ -4453,6 +4507,8 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
                 if identity is not None:
                     identity.reset_tracking_state_for_new_source()
                 last_keeper = None
+                real_ball_history.clear()
+                last_recovered_ball_at = -999.0
                 current_source_index = decoded.source_index
                 source_bucket = _source_bucket(decoded)
                 source_bucket["source_state_reset_performed"] = True
@@ -4496,8 +4552,21 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
             boxes_from_result_ms = (time.perf_counter() - boxes_started) * 1000.0
             persons = [b for b in boxes if b.class_id == PERSON_CLASS]
             balls = [b for b in boxes if b.class_id == SPORTS_BALL_CLASS and b.confidence >= minimum_ball_confidence]
+            genuine_balls = list(balls)
             if balls:
                 source_bucket["ball_frames"] += 1
+                # Only genuine detections enter history. Synthetic points never do.
+                if len(balls) == 1:
+                    real_ball_history.append((decoded.timestamp, balls[0]))
+                    real_ball_history[:] = real_ball_history[-2:]
+                else:
+                    real_ball_history.clear()  # no unambiguous motion association
+            elif decoded.timestamp - last_recovered_ball_at > 0.35:
+                recovered = recover_ball_one_frame(real_ball_history, decoded.timestamp)
+                if recovered is not None:
+                    balls = [recovered]
+                    last_recovered_ball_at = decoded.timestamp
+                    source_bucket["ball_single_frame_recoveries"] = source_bucket.get("ball_single_frame_recoveries", 0) + 1
             keeper: Box | None = None
             identity_confidence = 0.0
             identity_source = "none"
@@ -4506,14 +4575,14 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
 
             if identity is not None:
                 keeper_identity_started = time.perf_counter()
-                match = identity.match(decoded.image, persons, decoded.timestamp)
+                match = identity.match(decoded.image, persons, decoded.timestamp, genuine_balls)
                 keeper_identity_ms = (time.perf_counter() - keeper_identity_started) * 1000.0
-                if match is None and identity.provisional_match is not None and balls:
+                if match is None and identity.provisional_match is not None and genuine_balls:
                     # Only expose an unconfirmed track to event detection when
                     # there is independent, close ball evidence. Never promote
                     # it into KeeperIdentity or the Re-ID counter here.
                     provisional = identity.provisional_match
-                    proximity = min(normalized_distance(ball, provisional.box) for ball in balls)
+                    proximity = min(normalized_distance(ball, provisional.box) for ball in genuine_balls)
                     provisional_distance = float(proximity)
                     provisional_gate = "too_far"
                     if proximity <= float(keeper_cfg.get("reid_provisional_max_ball_distance", 1.15)):
@@ -4560,7 +4629,7 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
             # goalkeeper is advanced near midfield. Manual selection is only used
             # after the configured deferred evidence horizon.
             if identity is None and bootstrap is not None and not bootstrap_complete:
-                bootstrap.observe(decoded.image, persons, balls, decoded.timestamp)
+                bootstrap.observe(decoded.image, persons, genuine_balls, decoded.timestamp)
                 if progress_callback:
                     progress_callback(min(0.03, decoded.timestamp / max(duration, 1)), f"Torwart-Evidenz wird gesammelt: {decoded.timestamp:.1f}/{bootstrap_max_seconds:.1f}s")
                 if decoded.timestamp >= next_bootstrap_check:
@@ -4622,8 +4691,11 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
             candidate_started = time.perf_counter()
             closest_ball = None
             ball_selection_started = time.perf_counter()
-            if keeper is not None and identity_confidence >= minimum_identity_confidence and balls:
-                closest_ball = min(balls, key=lambda ball: normalized_distance(ball, keeper))
+            # Only detector-confirmed observations may drive event transitions.
+            # Synthetic recovery is display/diagnostic-only: feeding it to the
+            # event engine can prolong contact and merge distinct real actions.
+            if keeper is not None and identity_confidence >= minimum_identity_confidence and genuine_balls:
+                closest_ball = min(genuine_balls, key=lambda ball: normalized_distance(ball, keeper))
             ball_selection_ms = (time.perf_counter() - ball_selection_started) * 1000.0
             event_engine_started = time.perf_counter()
             emitted = event_engine.update(
@@ -4640,11 +4712,36 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
                 if pending is not None and provisional_gate == "not_available":
                     provisional_gate = "no_ball"
                 effective = keeper is not None and identity_confidence >= minimum_identity_confidence
+                # V16.0.9: recovered balls remain diagnostic-only.
+                # V16.0.7: diagnostics only. The 613s and 1301s misses
+                # cannot safely be rescued by loosening identity thresholds.
+                # Record raw (including sub-threshold) ball detections and
+                # their distance to each plausible keeper candidate instead.
+                raw_balls = [b for b in boxes if b.class_id == SPORTS_BALL_CLASS]
+                ranked = identity.last_ranked_candidates if identity is not None else []
+                candidate_ball_distances = []
+                for candidate in ranked:
+                    person_box = next((p for p in persons if p.track_id == candidate["track_id"]), None)
+                    candidate_ball_distances.append({
+                        "track_id": candidate["track_id"],
+                        "nearest_qualified_ball_distance": (
+                            round(float(min(normalized_distance(b, person_box) for b in balls)), 5)
+                            if person_box is not None and balls else None
+                        ),
+                        "nearest_raw_ball_distance": (
+                            round(float(min(normalized_distance(b, person_box) for b in raw_balls)), 5)
+                            if person_box is not None and raw_balls else None
+                        ),
+                    })
                 identity_trace.append({
                     "timestamp": round(float(decoded.timestamp), 4),
                     "source_index": int(decoded.source_index),
                     "frame_index": int(decoded.frame_index),
                     "person_count": len(persons), "ball_count": len(balls),
+                    "raw_ball_count": len(raw_balls),
+                    "recovered_ball_display_only": bool(balls and not genuine_balls),
+                    "raw_ball_max_confidence": round(float(max((b.confidence for b in raw_balls), default=0.0)), 5),
+                    "candidate_ball_distances": candidate_ball_distances,
                     "keeper_track_id": keeper.track_id if keeper else None,
                     "stable_track_id": identity.track_id if identity is not None else None,
                     "identity_source": identity_source,
