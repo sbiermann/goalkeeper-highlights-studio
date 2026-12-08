@@ -4387,6 +4387,7 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
                 if keeper:
                     identity = KeeperIdentity(decoded.image, keeper, keeper_cfg, decoder.width, decoder.height)
                     identity_confidence = 1.0
+                    identity_source = 'confirmed'
                     bootstrap_result = {"selected": True, "method": "interactive_fallback", "keeper_label": "Keeper #1", "selected_track_id": keeper.track_id,
                                         "confidence": 1.0, "manual_confirmation_confidence": 1.0,
                                         "automatic_confidence": float(bootstrap_result.get("confidence", 0.0)),
@@ -4396,7 +4397,7 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
                         store.set_state("keeper_detection", bootstrap_result)
                     if verbose_console:
                         print(f"Selected Keeper #1: ByteTrack {keeper.track_id}")
-            if keeper is None and identity is None and bootstrap_complete and not interactive_selection_enabled:
+            if keeper is None and identity is None and bootstrap_complete and not interactive_selection_enabled and keeper_cfg.get('allow_unverified_single_frame_fallback', False):
                 keeper = choose_keeper_auto(persons, decoder.width, decoder.height, keeper_cfg["goal_roi"])
                 if keeper:
                     identity = KeeperIdentity(decoded.image, keeper, keeper_cfg, decoder.width, decoder.height)
