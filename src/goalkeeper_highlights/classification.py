@@ -355,3 +355,34 @@ def classify(video, candidates: list[Candidate], config: dict) -> dict[str, floa
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
     return stats
+
+
+def refine_compact_windows(candidates: list[Candidate], clips_cfg: dict) -> None:
+    """Remove excess context without cutting the observed action or merged phases."""
+    cfg = clips_cfg.get("compact_action_windows", {})
+    if not cfg.get("enabled", False):
+        return
+    for c in candidates:
+        if not c.accepted or c.continuation_absorbed or c.merged_from or c.phase_merge_reason:
+            continue
+        if c.recovery_candidate or c.category not in {"catch_or_control", "save_or_deflection", "catch", "save"}:
+            continue
+        if c.possession_duration >= float(cfg.get("max_possession_seconds", 2.0)):
+            continue
+        if not (c.start <= c.action_start <= c.trigger_time <= c.action_end <= c.end):
+            continue
+        span = c.action_end - c.action_start
+        if span <= 0 or span > float(cfg.get("max_action_seconds", 16.0)):
+            continue
+        if any(c.score_breakdown.get(key, 0) for key in (
+            "controlled_release_detected", "recovery_continuation_valid",
+            "distribution_unreleased_control_tail_applied",
+        )):
+            continue
+        pre = float(cfg.get("pre_seconds", 3.0))
+        post = float(cfg.get("post_seconds", 3.0))
+        start = max(c.start, c.action_start - pre)
+        end = min(c.end, c.action_end + post)
+        if end - start >= float(clips_cfg.get("minimum_clip_seconds", 6.0)) and end - start < c.end - c.start:
+            c.start, c.end = start, end
+            c.clip_boundary_reason = "compact_observed_action"
