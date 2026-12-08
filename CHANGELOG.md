@@ -1,3 +1,10 @@
+## v0.16.17 - inspectable visual inputs
+
+- Action-centered sampling, numbered debug images, aspect-preserving keeper crops and ball hypotheses.
+- Conservative normalization of visual evidence and visible Qwen progress.
+- Exclude nested ZIP archives from diagnostics.
+- Full match validation pending.
+
 ## v0.16.15 - cached visual review and bounded inference
 
 - Add --reclassify-only to reuse cached candidates and regenerate exports.
