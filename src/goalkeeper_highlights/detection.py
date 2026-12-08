@@ -4020,6 +4020,8 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
     load_started = time.perf_counter()
     retrack = bool(runtime.get("retrack_only", False))
     cached_frames = None
+    from .cached_person_tracker import CachedPersonTracker
+    cached_tracker = CachedPersonTracker() if retrack and runtime.get("reassociate_persons", False) else None
     model = None
     if retrack:
         if store is None or not runtime.get("store_detections", True):
@@ -4299,6 +4301,11 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
             source_bucket["source_duration"] = max(source_bucket["source_duration"], float(decoded.source_local_timestamp))
             boxes_started = time.perf_counter()
             boxes = cached[2] if retrack else box_converter(result)
+            if cached_tracker is not None:
+                if source_changed:
+                    cached_tracker.reset()
+                boxes = cached_tracker.update(decoded.image, boxes, decoded.timestamp)
+                store.update_cached_person_ids(decoded.frame_index, boxes)
             boxes_from_result_ms = (time.perf_counter() - boxes_started) * 1000.0
             persons = [b for b in boxes if b.class_id == PERSON_CLASS]
             balls = [b for b in boxes if b.class_id == SPORTS_BALL_CLASS and b.confidence >= minimum_ball_confidence]
