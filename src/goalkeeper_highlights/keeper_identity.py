@@ -45,6 +45,7 @@ class KeeperIdentity:
         self.reference_hist = reference_profile.copy() if reference_profile is not None else _appearance_histogram(frame, box)
         self.anchor_hist = self.reference_hist.copy() if self.reference_hist is not None else None
         self.last_seen_timestamp = 0.0
+        self.source_reset_pending = False
         self.velocity = (0.0, 0.0)
         self.observation_timestamp = 0.0
         self.pending_track_id: int | None = None
@@ -87,6 +88,11 @@ class KeeperIdentity:
         scale = max(self.last_box.diagonal*float(self.cfg.get("reid_position_scale", 4.0)), 1.0)
         return math.exp(-math.hypot(cx-last_cx, cy-last_cy)/(scale*(1+min(gap, 2.0))))
 
+    def _is_long_loss(self, timestamp: float) -> bool:
+        return (not self.source_reset_pending and
+                timestamp - max(self.last_seen_timestamp, self.last_switch_timestamp)
+                > float(self.cfg.get("reid_long_loss_seconds", 3.0)))
+
     def _score_all(self, frame: np.ndarray, persons: list[Box]) -> list[tuple[float, Box, dict[str, float]]]:
         descriptors = [_appearance_histogram(frame, p) for p in persons]
         scored = []
@@ -101,7 +107,7 @@ class KeeperIdentity:
             w_goal = float(self.cfg.get("reid_goal_area_weight", 0.25))
             w_continuity = float(self.cfg.get("reid_continuity_weight", 0.30))
             w_reference = float(self.cfg.get("reid_reference_weight", 0.25))
-            if self.observation_timestamp - self.last_seen_timestamp > float(self.cfg.get("reid_long_loss_seconds", 3.0)):
+            if self._is_long_loss(self.observation_timestamp):
                 w_reference += w_continuity * .8
                 w_continuity *= .2
             weight_sum = max(0.001, w_contrast + w_goal + w_continuity + w_reference)
@@ -132,7 +138,7 @@ class KeeperIdentity:
         score, best, components = scored[0]
         exact = next((item for item in scored if self.track_id is not None and item[1].track_id == self.track_id), None)
         # Keep the exact track if it remains plausible and is not clearly beaten.
-        long_loss = timestamp - self.last_seen_timestamp > float(self.cfg.get("reid_long_loss_seconds", 3.0))
+        long_loss = self._is_long_loss(timestamp)
         if exact is not None and not long_loss:
             exact_score, exact_box, exact_components = exact
             margin = float(self.cfg.get("reid_switch_margin", 0.08))
@@ -269,10 +275,12 @@ class KeeperIdentity:
             self.velocity = (0.0, 0.0)
         self.last_box = box
         self.last_seen_timestamp = timestamp
+        self.source_reset_pending = False
 
     def reset_tracking_state_for_new_source(self) -> None:
         """Reset source-local tracking continuity while keeping semantic identity."""
         self.track_id = None
+        self.source_reset_pending = True
         self.velocity = (0.0, 0.0)
         self.last_box = Box(0.0, 0.0, float(self.width), float(self.height), 1.0, PERSON_CLASS, None)
         self.pending_track_id = None
