@@ -429,7 +429,7 @@ def refine_compact_windows(candidates: list[Candidate], clips_cfg: dict) -> None
         if not c.accepted or c.continuation_absorbed or c.merged_from or c.phase_merge_reason:
             c.score_breakdown["compact_window_reason"] = "not_isolated_or_accepted"
             continue
-        if c.recovery_candidate or c.category not in {"catch_or_control", "save_or_deflection", "catch", "save"}:
+        if c.recovery_candidate or c.category not in {"catch_or_control", "save_or_deflection", "catch", "save", "diving_save", "punch_clearance", "cross_claim_or_high_catch"}:
             c.score_breakdown["compact_window_reason"] = "unsupported_category"
             continue
         if c.possession_duration >= float(cfg.get("max_possession_seconds", 2.0)):
@@ -451,6 +451,11 @@ def refine_compact_windows(candidates: list[Candidate], clips_cfg: dict) -> None
         c.score_breakdown["compact_window_reason"] = "no_excess_context"
         pre = float(cfg.get("pre_seconds", 3.0))
         post = float(cfg.get("post_seconds", 3.0))
+        if cfg.get("adaptive_context_enabled", True):
+            pre += min(2.0, max(0.0, c.approach_speed - .35))
+            post += min(2.0, max(0.0, c.possession_duration))
+        c.score_breakdown["compact_pre_seconds"] = pre
+        c.score_breakdown["compact_post_seconds"] = post
         start = max(c.start, c.action_start - pre)
         end = min(c.end, c.action_end + post)
         if end - start >= float(clips_cfg.get("minimum_clip_seconds", 6.0)) and end - start < c.end - c.start:
