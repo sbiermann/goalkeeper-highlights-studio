@@ -138,6 +138,19 @@ class AnalysisStore:
         rows = self.connection.execute("SELECT payload FROM candidates ORDER BY id").fetchall()
         return [Candidate(**json.loads(row[0])) for row in rows]
 
+    def cached_detection_frames(self):
+        from .models import Box
+        rows = self.connection.execute(
+            "SELECT f.frame_index,f.timestamp,f.detection_count,d.x1,d.y1,d.x2,d.y2,d.confidence,d.class_id,d.track_id "
+            "FROM frames f LEFT JOIN detections d ON d.frame_index=f.frame_index ORDER BY f.frame_index,d.id"
+        )
+        from itertools import groupby
+        for (index,timestamp,count), group in groupby(rows, lambda row: tuple(row[:3])):
+            boxes = [Box(*row[3:]) for row in group if row[3] is not None]
+            if len(boxes) != count:
+                raise ValueError(f"Incomplete cached detections at frame {index}")
+            yield index,timestamp,boxes
+
     def append_detections(self, rows: Iterable[tuple]) -> None:
         self.connection.executemany(
             "INSERT INTO detections(frame_index,timestamp,track_id,class_id,confidence,x1,y1,x2,y2) VALUES(?,?,?,?,?,?,?,?,?)",
