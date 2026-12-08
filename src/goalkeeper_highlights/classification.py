@@ -14,7 +14,7 @@ from PIL import Image
 from .models import Candidate
 
 
-def extract_frames(video, candidate: Candidate, count: int) -> list[Image.Image]:
+def extract_frames(video, candidate: Candidate, count: int, keeper_lookup=None) -> list[Image.Image]:
     frames: list[Image.Image] = []
     current_path = None
     cap = None
@@ -34,6 +34,19 @@ def extract_frames(video, candidate: Candidate, count: int) -> list[Image.Image]
             cap.set(cv2.CAP_PROP_POS_MSEC, local_timestamp * 1000)
             ok, frame = cap.read()
             if ok:
+                box = keeper_lookup(float(timestamp)) if keeper_lookup else None
+                if box is not None:
+                    h, w = frame.shape[:2]
+                    x1, y1, x2, y2 = map(int, box)
+                    x1, x2 = max(0, x1), min(w, x2)
+                    y1, y2 = max(0, y1), min(h, y2)
+                    if x2 > x1 and y2 > y1:
+                        pad = max(x2-x1, y2-y1)
+                        crop = frame[max(0,y1-pad):min(h,y2+pad), max(0,x1-pad):min(w,x2+pad)].copy()
+                        cv2.rectangle(frame, (x1,y1), (x2,y2), (0,255,255), 2)
+                        # Combine overview and detail into one bounded image.
+                        detail = cv2.resize(crop, (w//2, h))
+                        frame = np.concatenate((frame, detail), axis=1)
                 frames.append(Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)))
     finally:
         if cap is not None:
@@ -148,7 +161,7 @@ def should_retry_qwen(*, confidence: float, contact: bool, parse_failed: bool, c
     return False
 
 
-def classify(video, candidates: list[Candidate], config: dict) -> dict[str, float | int]:
+def classify(video, candidates: list[Candidate], config: dict, keeper_lookup=None, progress_callback=None) -> dict[str, float | int]:
     cfg = config["qwen"]
     if not cfg["enabled"]:
         heuristic_started = time.perf_counter()
@@ -174,6 +187,7 @@ def classify(video, candidates: list[Candidate], config: dict) -> dict[str, floa
     model = None
     device = None
 
+    seen_responses = set()
     for index, candidate in enumerate(candidates, 1):
         if candidate.continuation_absorbed:
             continue
@@ -230,24 +244,26 @@ def classify(video, candidates: list[Candidate], config: dict) -> dict[str, floa
 
         if bool(config.get("runtime", {}).get("verbose_console", False)):
             print(f"Qwen {index}/{len(candidates)} at {candidate.trigger_time:.1f}s (category={candidate.routing_category})")
+        if progress_callback:
+            progress_callback(index, len(candidates), "visual review")
         try:
             candidate.qwen_first_pass_called = True
             first_pass_started = time.perf_counter()
-            images = extract_frames(video, candidate, min(int(cfg["frames_per_candidate"]), int(cfg.get("max_review_frames", 8))))
+            images = extract_frames(video, candidate, min(int(cfg["frames_per_candidate"]), int(cfg.get("max_review_frames", 8))), keeper_lookup)
             if len(images) < 3:
                 raise RuntimeError("Zu wenige Frames aus dem Kandidatenclip gelesen")
             content = [{"type": "image", "image": image} for image in images]
             content.append({
                 "type": "text",
                 "text": (
-                    "Die Bilder sind chronologisch und stammen von einer festen Kamera hinter dem Tor. "
-                    "Beurteile, ob der Torwart aktiv mit dem Ball interagiert oder ob ein Eckball auf sein Tor ausgeführt wird. Ein Eckball erfordert sichtbare Ausführung von der Ecke und die Zuordnung zum verteidigten Tor; bei Unsicherheit defending_corner=false. "
-                    "Eine bloße Ballnähe, ein Spieler vor dem Torwart oder ein vorbeifliegender Ball gelten NICHT als Kontakt. "
-                    "Erlaubte Kategorien: save, catch, punch, clearance, pass, goal_kick, throw, dribble, corner_kick, other, none. "
-                    "Gib außerdem einen quality_score für die Eignung als Torwart-Highlight an. "
-                    "Antworte ausschließlich als JSON: "
-                    '{"goalkeeper_contact":true,"category":"save|catch|punch|clearance|pass|goal_kick|throw|dribble|corner_kick|other|none",'
-                    '"defending_corner":false,"confidence":0.0,"quality_score":0.0,"description":"kurze deutsche Beschreibung"}'
+                    "Inspect the chronological football images. A yellow rectangle, if present, identifies the tracked goalkeeper; the right panel is a detail view. Tracking may be wrong. "
+                    "Do not infer contact from proximity, posture or a ball passing nearby. Report only directly visible evidence. "
+                    "A defending corner requires a visible restart from the corner toward the tracked goalkeeper's goal. "
+                    "If evidence is missing or ambiguous use unknown, not a guess. "
+                    "Return a JSON object with fields: goalkeeper_contact (boolean or null), defending_corner (boolean or null), "
+                    "category (save, catch, punch, clearance, pass, goal_kick, throw, dribble, corner_kick, none, unknown), "
+                    "evidence (visible_contact, visible_corner, visible_no_contact, unknown), evidence_frames (list of 1-based image numbers), "
+                    "confidence and quality_score (numbers from zero to one), description (specific visible observation)."
                 ),
             })
             messages = [{"role": "user", "content": content}]
@@ -290,18 +306,20 @@ def classify(video, candidates: list[Candidate], config: dict) -> dict[str, floa
                 candidate.end = candidate.end + float(retry_cfg.get("retry_context_after", 2.0))
                 
                 try:
-                    retry_images = extract_frames(video, candidate, min(int(retry_cfg.get("retry_frames", 12)), int(cfg.get("max_review_frames", 8))))
+                    retry_images = extract_frames(video, candidate, min(int(retry_cfg.get("retry_frames", 12)), int(cfg.get("max_review_frames", 8))), keeper_lookup)
                     if len(retry_images) >= 3:
                         retry_content = [{"type": "image", "image": image} for image in retry_images]
                         retry_content.append({
                             "type": "text",
                             "text": (
-                                "Dies ist ein zweiter Durchlauf mit mehr zeitlichem Kontext. "
-                                "Achte besonders auf kurze Paraden, Fangaktionen oder schnelle Ballkontakte, die im ersten Durchlauf eventuell schwer zu sehen waren. "
-                                "Beurteile Ballkontakt oder einen sichtbar ausgeführten Eckball auf das verteidigte Tor. Bei Unsicherheit defending_corner=false. "
-                                "Antworte ausschließlich als JSON: "
-                                '{"goalkeeper_contact":true,"category":"save|catch|punch|clearance|pass|goal_kick|throw|dribble|corner_kick|other|none",'
-                                '"defending_corner":false,"confidence":0.0,"quality_score":0.0,"description":"kurze deutsche Beschreibung"}'
+                                "Inspect the chronological football images. A yellow rectangle, if present, identifies the tracked goalkeeper; the right panel is a detail view. Tracking may be wrong. "
+                    "Do not infer contact from proximity, posture or a ball passing nearby. Report only directly visible evidence. "
+                    "A defending corner requires a visible restart from the corner toward the tracked goalkeeper's goal. "
+                    "If evidence is missing or ambiguous use unknown, not a guess. "
+                    "Return a JSON object with fields: goalkeeper_contact (boolean or null), defending_corner (boolean or null), "
+                    "category (save, catch, punch, clearance, pass, goal_kick, throw, dribble, corner_kick, none, unknown), "
+                    "evidence (visible_contact, visible_corner, visible_no_contact, unknown), evidence_frames (list of 1-based image numbers), "
+                    "confidence and quality_score (numbers from zero to one), description (specific visible observation)."
                             ),
                         })
                         retry_messages = [{"role": "user", "content": retry_content}]
@@ -326,26 +344,15 @@ def classify(video, candidates: list[Candidate], config: dict) -> dict[str, floa
                     # but the classification decision is based on the retry.
                     candidate.start, candidate.end = orig_start, orig_end
 
-            corner = corner and bool(cfg.get("allow_defending_corners", False))
-            candidate.category = str(data.get("category", "other" if contact else "none"))
-            if candidate.category == "corner_kick" and not corner:
-                contact = False
-            candidate.confidence = qwen_confidence
-            candidate.description = str(data.get("description", ""))
             candidate.qwen_raw = raw
-            candidate.quality_score = max(0.0, min(1.0, 0.40 * candidate.heuristic_score + 0.60 * qwen_quality))
-            candidate.accepted = keep_all or ((contact or corner) and qwen_confidence >= minimum_confidence and candidate.quality_score >= minimum_quality)
-            if candidate.accepted:
-                candidate.rejection_reason = ""
-            if not candidate.accepted:
-                reasons = []
-                if not contact and not corner:
-                    reasons.append("qwen_no_goalkeeper_contact")
-                if qwen_confidence < minimum_confidence:
-                    reasons.append("qwen_confidence_below_threshold")
-                if candidate.quality_score < minimum_quality:
-                    reasons.append("quality_score_below_threshold")
-                candidate.rejection_reason = ",".join(reasons)
+            signature = (str(data.get("evidence")), str(data.get("description")), str(data.get("evidence_frames")), qwen_confidence)
+            repeated = signature in seen_responses
+            seen_responses.add(signature)
+            candidate.score_breakdown["visual_repeated_response"] = float(repeated)
+            apply_visual_decision(candidate, data, cfg, repeated=repeated)
+            if progress_callback:
+                progress_callback(index, len(candidates), f"review complete ({candidate.qwen_first_pass_seconds:.1f}s)")
+
         except Exception as exc:
             if candidate.qwen_first_pass_called and candidate.qwen_first_pass_seconds == 0.0:
                 candidate.qwen_first_pass_seconds = time.perf_counter() - first_pass_started
@@ -399,3 +406,32 @@ def refine_compact_windows(candidates: list[Candidate], clips_cfg: dict) -> None
             c.clip_boundary_reason = "compact_observed_action"
             c.score_breakdown["compact_window_applied"] = 1.0
             c.score_breakdown["compact_window_reason"] = "trimmed"
+
+
+def apply_visual_decision(candidate: Candidate, data: dict, cfg: dict, *, repeated: bool = False) -> None:
+    """Visual evidence is advisory unless independently corroborated."""
+    evidence = data.get("evidence")
+    frames = data.get("evidence_frames")
+    valid_frames = isinstance(frames, list) and bool(frames) and all(type(n) is int and 1 <= n <= int(cfg.get("max_review_frames", 8)) for n in frames)
+    confidence = float(data.get("confidence", 0))
+    reason = "visual_uncertain_preserve"
+    if not repeated and valid_frames and confidence >= float(cfg.get("minimum_confidence", 0.55)):
+        contact, corner = parse_visual_evidence(data)
+        corroborated = (
+            candidate.identity_confidence >= 0.6
+            and candidate.ball_confidence >= 0.25
+            and candidate.contact_frames >= 2
+            and (candidate.departure_speed >= 0.15 or candidate.direction_change >= 0.15 or candidate.possession_duration >= 0.5)
+        )
+        if contact and evidence == "visible_contact" and corroborated:
+            candidate.accepted = True
+            candidate.rejection_reason = ""
+            reason = "visual_contact_corroborated"
+        elif corner and evidence == "visible_corner" and cfg.get("allow_defending_corners", False):
+            # No independent corner geometry is available yet: do not promote.
+            reason = "visual_corner_unverified"
+        elif data.get("goalkeeper_contact") is False and evidence == "visible_no_contact" and not corroborated and candidate.category == "sweep_or_one_on_one":
+            candidate.accepted = False
+            candidate.rejection_reason = "visual_no_contact_weak_tracking"
+            reason = candidate.rejection_reason
+    candidate.score_breakdown["visual_decision_reason"] = reason
