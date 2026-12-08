@@ -55,6 +55,11 @@ def parser() -> argparse.ArgumentParser:
         help="Rebuild only goalkeeper_highlights.mp4 from existing clips; skip detection, classification and clip extraction",
     )
 
+    debug = sub.add_parser("debug-export", help="Package existing diagnostics without analysis")
+    debug.add_argument("video", type=Path)
+    debug.add_argument("--output", type=Path, help="Existing analysis output directory")
+    debug.add_argument("--compact", action=argparse.BooleanOptionalAction, default=True)
+
     benchmark = sub.add_parser("benchmark", help="Run short, reproducible performance benchmark without clip export")
     _common(benchmark)
     benchmark.add_argument("--duration", type=float, default=300.0)
@@ -73,7 +78,7 @@ def parser() -> argparse.ArgumentParser:
 
 
 def _legacy_args(argv: list[str]) -> list[str]:
-    if argv and argv[0] not in {"analyze", "benchmark", "-h", "--help"}:
+    if argv and argv[0] not in {"analyze", "benchmark", "debug-export", "-h", "--help"}:
         return ["analyze", *argv]
     return argv
 
@@ -121,6 +126,9 @@ class TerminalProgress:
                 details.append(f"{match.group(1)}/{match.group(2)}")
         elif message.startswith("Füge Highlights"):
             phase = "Gesamtvideo"
+        elif message.startswith("Debug-Export "):
+            phase = "Debug-Export"
+            details.append(message.split(" ", 1)[1])
         elif message.startswith("Qwen "):
             phase = "Qwen"
             details.append(message[5:])
@@ -238,6 +246,19 @@ def main() -> int:
         parser().print_help()
         return 2
     video = args.video.expanduser().resolve()
+    if args.command == "debug-export":
+        from .diagnostics import export_debug_archive
+        output = args.output.expanduser().resolve() if args.output else (video if (video / "debug").is_dir() else video.with_name(video.stem + "_goalkeeper_highlights"))
+        progress = TerminalProgress()
+        try:
+            archive = export_debug_archive(output, compact=args.compact, progress=lambda i,n: progress.update(i/max(1,n), f"Debug-Export {i}/{n}"))
+        except Exception as exc:
+            print(f"\nFEHLER: {exc}", file=sys.stderr)
+            return 1
+        finally:
+            progress.close()
+        print(f"Debug-ZIP: {archive} ({archive.stat().st_size / 1024**2:.1f} MiB)")
+        return 0
     if not video.exists():
         print(f"Source not found: {video}", file=sys.stderr)
         return 2
