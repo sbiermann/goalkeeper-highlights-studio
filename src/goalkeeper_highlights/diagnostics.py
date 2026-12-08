@@ -215,11 +215,36 @@ to detection, keeper identity, recovery, merge, routing or final classification.
     (debug_dir / "README_DEBUG.md").write_text(readme, encoding="utf-8")
 
     store.checkpoint()
-    archive = output / f"goalkeeper_highlights_debug_v{__version__}.zip"
-    excluded_suffixes = {".zip", ".mp4", ".mov", ".mkv", ".avi", ".m4v", ".webm"}
-    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-        for path in sorted(output.rglob("*")):
-            if not path.is_file() or path == archive or path.suffix.lower() in excluded_suffixes:
-                continue
-            zf.write(path, path.relative_to(output))
+    return export_debug_archive(output, compact=True, archive_name=f"goalkeeper_highlights_debug_v{__version__}.zip")
+
+
+def export_debug_archive(output: Path, *, compact: bool = True, archive_name: str | None = None, progress=None) -> Path:
+    """Package existing diagnostics without running detection or inference."""
+    from io import BytesIO
+    from PIL import Image
+
+    if not (output / "debug").is_dir():
+        raise ValueError(f"No existing debug directory: {output}")
+    archive = output / (archive_name or f"goalkeeper_highlights_debug_v{__version__}_compact.zip")
+    temporary = archive.with_suffix(".zip.tmp")
+    excluded = {".zip", ".mp4", ".mov", ".mkv", ".avi", ".m4v", ".webm", ".tmp"}
+    paths = [p for p in sorted(output.rglob("*")) if p.is_file() and p.suffix.lower() not in excluded]
+    try:
+        with zipfile.ZipFile(temporary, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+            for index, path in enumerate(paths, 1):
+                relative = path.relative_to(output)
+                if compact and relative.parts[:2] == ("debug", "qwen_inputs") and path.suffix.lower() == ".png":
+                    target = relative.with_suffix(".jpg")
+                    if not (output / target).exists():
+                        with Image.open(path) as image:
+                            buffer = BytesIO()
+                            image.convert("RGB").save(buffer, format="JPEG", quality=88, optimize=True, subsampling=0)
+                        zf.writestr(target.as_posix(), buffer.getvalue())
+                else:
+                    zf.write(path, relative.as_posix())
+                if progress:
+                    progress(index, len(paths))
+        temporary.replace(archive)
+    finally:
+        temporary.unlink(missing_ok=True)
     return archive
