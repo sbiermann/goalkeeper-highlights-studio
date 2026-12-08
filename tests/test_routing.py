@@ -109,3 +109,41 @@ class TestQwenRetryDecision(unittest.TestCase):
         c = Candidate(0, 4, 2, 0.2, 1)
         c.qwen_retry_count = 1
         self.assertFalse(should_retry_qwen(confidence=0.55, contact=True, parse_failed=False, candidate=c, config=self.config))
+
+
+def test_general_review_routes_rejected_recovery_and_uncertain_sweep():
+    from goalkeeper_highlights.classification import needs_visual_review
+    config = {"qwen": {"routing": {"review_uncertain_events": True}}}
+    for offset in (0, 100, 2000):
+        c = Candidate(offset, offset+10, offset+5, 0.3, 1, accepted=False,
+                      recovery_candidate=True, event_score=0.4)
+        assert needs_visual_review(c, config)
+        calculate_routing(c, config)
+        assert c.routing_category == "MEDIUM"
+        c.continuation_absorbed = True
+        assert not needs_visual_review(c, config)
+    c = Candidate(0, 10, 5, 0.3, 1, category="sweep_or_one_on_one")
+    assert needs_visual_review(c, config)
+    c.departure_speed = 1.0
+    assert not needs_visual_review(c, config)
+
+
+def test_corner_requires_explicit_defending_evidence():
+    from goalkeeper_highlights.classification import parse_visual_evidence
+    assert parse_visual_evidence({"goalkeeper_contact": False, "category": "corner_kick", "defending_corner": True}) == (False, True)
+    assert parse_visual_evidence({"goalkeeper_contact": "false", "category": "corner_kick", "defending_corner": "true"}) == (False, False)
+    assert parse_visual_evidence({"goalkeeper_contact": False, "category": "none", "defending_corner": True}) == (False, False)
+
+
+def test_compact_windows_preserve_action_and_merged_phases():
+    from goalkeeper_highlights.classification import refine_compact_windows
+    cfg = {"compact_action_windows": {"enabled": True}}
+    for offset in (0, 100):
+        c = Candidate(offset, offset+30, offset+12, 0.3, 1, category="save_or_deflection",
+                      action_start=offset+10, action_end=offset+14)
+        refine_compact_windows([c], cfg)
+        assert (c.start, c.end) == (offset+7, offset+17)
+        c.start, c.end = offset, offset+30
+        c.merged_from = ["phase"]
+        refine_compact_windows([c], cfg)
+        assert (c.start, c.end) == (offset, offset+30)
