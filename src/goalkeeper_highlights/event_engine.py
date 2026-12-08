@@ -70,6 +70,22 @@ class GoalkeeperEventEngine:
                 emitted.append(candidate)
             self.history.clear()
 
+        if keeper is not None and ball is not None and self.history:
+            previous = self.history[-1]
+            dt = timestamp - previous.timestamp
+            bx, by = ball.center
+            speed = math.hypot(bx-previous.ball_x, by-previous.ball_y) / max(dt, .001)
+            frame_diagonal = math.hypot(self.frame_width, self.frame_height)
+            if (0 < dt <= float(self.cfg.get("ball_lost_finalize_seconds", .55))
+                    and self.frame_width > 1 and self.frame_height > 1
+                    and speed > frame_diagonal * float(self.cfg.get("maximum_ball_frame_diagonals_per_second", 4.0))):
+                # A discontinuous observation must not create a false departure.
+                if self.pending is not None:
+                    candidate = self._finalize(self.pending.last_ball_time)
+                    if candidate is not None:
+                        emitted.append(candidate)
+                self.history.clear()
+
         if keeper is not None and ball is not None:
             kx, ky = keeper.center
             bx, by = ball.center
