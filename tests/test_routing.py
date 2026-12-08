@@ -202,3 +202,25 @@ def test_action_centered_review_and_evidence_normalization():
     assert normalize_visual_evidence(data, 1)["evidence"] == "unknown"
     data["evidence"]["unknown"] = True
     assert normalize_visual_evidence(data, 3)["evidence"] == "unknown"
+
+
+def test_compact_debug_export_preserves_originals(tmp_path):
+    import zipfile
+    from PIL import Image
+    from goalkeeper_highlights.diagnostics import export_debug_archive
+    from goalkeeper_highlights.cli import parser
+    folder = tmp_path / "debug" / "qwen_inputs" / "001" / "first"
+    folder.mkdir(parents=True)
+    original = folder / "01.png"
+    Image.new("RGB", (320, 180), "red").save(original)
+    (tmp_path / "analysis.sqlite3").write_bytes(b"database")
+    (tmp_path / "old.zip").write_bytes(b"old")
+    (tmp_path / "clip.mp4").write_bytes(b"video")
+    archive = export_debug_archive(tmp_path)
+    with zipfile.ZipFile(archive) as zf:
+        assert set(zf.namelist()) == {"debug/qwen_inputs/001/first/01.jpg", "analysis.sqlite3"}
+        assert zf.read("analysis.sqlite3") == b"database"
+        with zf.open("debug/qwen_inputs/001/first/01.jpg") as handle:
+            assert Image.open(handle).size == (320, 180)
+    assert original.exists()
+    assert parser().parse_args(["debug-export", str(tmp_path), "--compact"]).compact
