@@ -3803,6 +3803,7 @@ class KeeperIdentity:
         self.track_id = box.track_id
         self.last_box = box
         self.reference_hist = _appearance_histogram(frame, box)
+        self.anchor_hist = self.reference_hist.copy() if self.reference_hist is not None else None
         self.last_seen_timestamp = 0.0
         self.pending_track_id: int | None = None
         self.pending_count = 0
@@ -3846,7 +3847,8 @@ class KeeperIdentity:
             contrast = _shirt_contrast(descriptors[index], peers)
             goal_area = self._goal_area_score(box)
             continuity = self._continuity_score(box)
-            reference = _hist_similarity(self.reference_hist, descriptors[index])
+            reference = min(_hist_similarity(self.reference_hist, descriptors[index]),
+                            _hist_similarity(self.anchor_hist, descriptors[index]))
             w_contrast = float(self.cfg.get("reid_shirt_contrast_weight", 0.20))
             w_goal = float(self.cfg.get("reid_goal_area_weight", 0.25))
             w_continuity = float(self.cfg.get("reid_continuity_weight", 0.30))
@@ -3879,13 +3881,16 @@ class KeeperIdentity:
         exact = next((item for item in scored if self.track_id is not None and item[1].track_id == self.track_id), None)
         # Keep the exact track if it remains plausible and is not clearly beaten.
         if exact is not None:
-            exact_score, exact_box, _ = exact
+            exact_score, exact_box, exact_components = exact
             margin = float(self.cfg.get("reid_switch_margin", 0.08))
-            if exact_score >= float(self.cfg.get("reid_keep_confidence", 0.50)) and score-exact_score < margin:
+            if (exact_score >= float(self.cfg.get("reid_keep_confidence", 0.50))
+                    and exact_components["reference_colour"] >= float(self.cfg.get("reid_existing_min_reference_similarity", 0.50))
+                    and score-exact_score < margin):
                 self.last_box = exact_box
                 self.last_seen_timestamp = timestamp
                 current = _appearance_histogram(frame, exact_box)
-                if current is not None and exact_box.confidence >= 0.55:
+                if (current is not None and exact_box.confidence >= 0.55
+                        and exact_components['reference_colour'] >= 0.80 and exact_components['continuity'] >= 0.80):
                     self.reference_hist = current if self.reference_hist is None else cv2.addWeighted(self.reference_hist, .97, current, .03, 0)
                 self.pending_track_id, self.pending_count = None, 0
                 self.last_match_reason = "existing_track"
@@ -3972,7 +3977,8 @@ class KeeperIdentity:
             # keeper tracks can progressively fail the reference-colour gate.
             # Never update it from a pending or rejected player.
             current_hist = _appearance_histogram(frame, best)
-            if current_hist is not None and best.confidence >= 0.55:
+            if (current_hist is not None and best.confidence >= 0.55
+                    and components['reference_colour'] >= 0.80 and components['continuity'] >= 0.80):
                 if self.reference_hist is None:
                     self.reference_hist = current_hist
                 else:
@@ -4586,14 +4592,8 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
                     provisional_distance = float(proximity)
                     provisional_gate = "too_far"
                     if proximity <= float(keeper_cfg.get("reid_provisional_max_ball_distance", 1.15)):
-                        keeper = provisional.box
-                        identity_source = "provisional"
-                        provisional_gate = "passed"
-                        identity_confidence = min(
-                            provisional.confidence,
-                            float(keeper_cfg.get("reid_provisional_identity_confidence_cap", 0.58)),
-                        )
-                        source_bucket["keeper_provisional_ball_frames"] = source_bucket.get("keeper_provisional_ball_frames", 0) + 1
+                        # Provisional observations are diagnostic only.
+                        provisional_gate = "diagnostic_only"
                 if match is not None:
                     identity_source = "confirmed"
                     keeper, identity_confidence = match.box, match.confidence
@@ -4771,7 +4771,7 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
             if store is not None and runtime.get("store_detections", True):
                 database_buffer_started = time.perf_counter()
                 detection_buffer.extend((decoded.frame_index, decoded.timestamp, b.track_id, b.class_id, b.confidence, b.x1, b.y1, b.x2, b.y2) for b in boxes)
-                frame_buffer.append((decoded.frame_index, decoded.timestamp, len(boxes), len(persons), len(balls), keeper.track_id if keeper else None))
+                frame_buffer.append((decoded.frame_index, decoded.timestamp, len(boxes), len(persons), len(balls), keeper.track_id if keeper is not None and identity_confidence >= minimum_identity_confidence else None))
                 database_buffer_ms = (time.perf_counter() - database_buffer_started) * 1000.0
                 if len(frame_buffer) >= 250:
                     db_started = time.perf_counter()
