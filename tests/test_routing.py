@@ -224,3 +224,25 @@ def test_compact_debug_export_preserves_originals(tmp_path):
             assert Image.open(handle).size == (320, 180)
     assert original.exists()
     assert parser().parse_args(["debug-export", str(tmp_path), "--compact"]).compact
+
+
+def test_split_debug_archives(tmp_path):
+    import zipfile
+    from goalkeeper_highlights.diagnostics import export_split_debug_archives
+    folder = tmp_path / "debug" / "qwen_inputs"
+    folder.mkdir(parents=True)
+    (tmp_path / "debug" / "final_candidates.json").write_text("[]")
+    (tmp_path / "analysis.sqlite3").write_bytes(b"database")
+    for i in range(3):
+        (folder / f"{i}.jpg").write_bytes(b"x" * 800)
+    archives = export_split_debug_archives(tmp_path, max_image_bytes=1024)
+    assert len(archives) == 5
+    members = []
+    for archive in archives:
+        with zipfile.ZipFile(archive) as zf:
+            assert zf.testzip() is None
+            members.extend(zf.namelist())
+        if "qwen_images" in archive.name:
+            assert archive.stat().st_size <= 1024
+    assert len(members) == len(set(members)) == 5
+    assert (tmp_path / "analysis.sqlite3").read_bytes() == b"database"
