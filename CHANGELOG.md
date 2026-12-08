@@ -1,3 +1,8 @@
+## v0.16.19 - split debug archives
+
+- Separate diagnostics, tracking database and independently extractable image archives (20 MB target).
+- Apply split export to both analysis and debug-export.
+
 ## v0.16.18 - compact debug export
 
 - Save debug image copies as JPEG without changing inference images.
