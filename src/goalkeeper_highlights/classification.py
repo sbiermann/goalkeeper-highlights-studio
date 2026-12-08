@@ -81,7 +81,7 @@ def extract_frames(video, candidate: Candidate, count: int, keeper_lookup=None, 
                 frames.append(image)
                 if debug_dir is not None:
                     debug_dir.mkdir(parents=True, exist_ok=True)
-                    image.save(debug_dir / f"{len(frames):02d}_{timestamp:.3f}.png")
+                    image.save(debug_dir / f"{len(frames):02d}_{timestamp:.3f}.jpg", quality=88, optimize=True, subsampling=0)
     finally:
         if cap is not None:
             cap.release()
