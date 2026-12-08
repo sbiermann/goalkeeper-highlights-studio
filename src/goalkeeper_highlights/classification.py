@@ -68,6 +68,8 @@ def extract_frames(video, candidate: Candidate, count: int, keeper_lookup=None, 
                     bx1, by1, bx2, by2 = map(int, ball)
                     cv2.circle(frame, ((bx1+bx2)//2,(by1+by2)//2), max(8,(bx2-bx1)//2+4), (0,255,0), 2)
                 box = keeper_lookup(float(timestamp)) if keeper_lookup else None
+                h, w = frame.shape[:2]
+                detail = np.zeros((h, w//2, 3), dtype=frame.dtype)
                 if box is not None:
                     h, w = frame.shape[:2]
                     x1, y1, x2, y2 = map(int, box)
@@ -83,7 +85,9 @@ def extract_frames(video, candidate: Candidate, count: int, keeper_lookup=None, 
                         detail = np.zeros((h,w//2,3), dtype=frame.dtype)
                         dy, dx = (h-resized.shape[0])//2, (w//2-resized.shape[1])//2
                         detail[dy:dy+resized.shape[0],dx:dx+resized.shape[1]] = resized
-                        frame = np.concatenate((frame, detail), axis=1)
+                if box is None:
+                    cv2.putText(detail, 'Keeper unknown', (12, 45), cv2.FONT_HERSHEY_SIMPLEX, .8, (255,255,255), 2)
+                frame = np.concatenate((frame, detail), axis=1)
                 label = f"Image {len(frames)+1} | {timestamp:.2f}s | keeper: {'tracked' if box is not None else 'unknown'} | ball: {'detected' if ball is not None else 'unknown'}"
                 cv2.putText(frame, label, (12,35), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0,0,0), 5)
                 cv2.putText(frame, label, (12,35), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (255,255,255), 2)
