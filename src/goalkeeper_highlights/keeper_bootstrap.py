@@ -8,6 +8,7 @@ import cv2
 import numpy as np
 
 from .models import Box
+from .keeper_appearance import _appearance_histogram
 
 
 def _torso_histogram(frame: np.ndarray, box: Box) -> np.ndarray | None:
@@ -89,6 +90,7 @@ class AutomaticGoalkeeperDetector:
         self.cfg, self.width, self.height = cfg, width, height
         self.tracks: dict[int, TrackEvidence] = {}
         self.rank_history: list[dict[str, Any]] = []
+        self.selected_profile: np.ndarray | None = None
 
     def observe(self, frame: np.ndarray, persons: list[Box], balls: list[Box], timestamp: float) -> None:
         regions = self.cfg.get("goal_regions") or [self.cfg.get("goal_roi", [0, 0, 1, 1])]
@@ -96,7 +98,7 @@ class AutomaticGoalkeeperDetector:
         for box in persons:
             if box.track_id is None:
                 continue
-            hist = _torso_histogram(frame, box)
+            hist = _appearance_histogram(frame, box)
             e = self.tracks.setdefault(box.track_id, TrackEvidence(track_id=box.track_id, first_timestamp=timestamp))
             e.observations += 1
             e.last_timestamp = timestamp
@@ -128,8 +130,12 @@ class AutomaticGoalkeeperDetector:
                 e.vertical_movement_sum += abs(dy)
             e.last_center, e.last_box, e.last_frame = box.center, box, frame.copy()
             e.confidence_sum += box.confidence
-            if hist is not None and len(e.histograms) < int(self.cfg.get("bootstrap_histogram_samples", 30)):
-                e.histograms.append(hist)
+            if hist is not None and box.confidence >= .55:
+                limit = max(3, int(self.cfg.get('bootstrap_histogram_samples', 30)))
+                if len(e.histograms) < limit:
+                    e.histograms.append(hist)
+                elif e.observations % max(1, e.observations // limit) == 0:
+                    e.histograms[(e.observations // max(1, e.observations // limit)) % limit] = hist
             for ball in balls:
                 bx, by = ball.center
                 dx, dy = max(box.x1-bx, 0.0, bx-box.x2), max(box.y1-by, 0.0, by-box.y2)
@@ -159,7 +165,7 @@ class AutomaticGoalkeeperDetector:
                 overlap_tolerance = float(self.cfg.get("bootstrap_identity_overlap_tolerance_seconds", .5))
                 temporal_ok = (e.first_timestamp >= latest.last_timestamp - overlap_tolerance
                                and e.first_timestamp <= latest.last_timestamp + max_gap)
-                distance = min(_hist_distance(means[e.track_id], means[m.track_id]) for m in cluster)
+                distance = max(_hist_distance(means[e.track_id], means[m.track_id]) for m in cluster)
                 if temporal_ok and distance < threshold and distance < best_distance:
                     best_cluster, best_distance = cluster, distance
             if best_cluster is None:
@@ -263,4 +269,10 @@ class AutomaticGoalkeeperDetector:
             "strategy": "whole_game_logical_identity_evidence",
             "selection_failure_reason": "" if selected else ("insufficient_margin" if margin < float(self.cfg.get("bootstrap_min_margin", .035)) else "insufficient_confidence"),
         }
+        self.selected_profile = None
+        if selected and evidence.histograms:
+            samples = evidence.histograms
+            medoid = min(samples, key=lambda h: sum(_hist_distance(h, other) for other in samples))
+            inliers = [h for h in samples if _hist_distance(h, medoid) <= .30]
+            self.selected_profile = np.mean(np.stack(inliers), axis=0).astype(np.float32)
         return (evidence.last_box if selected else None), (evidence.last_frame if selected else None), result
