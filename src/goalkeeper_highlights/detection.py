@@ -4493,7 +4493,12 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
             if store is not None and runtime.get("store_detections", True):
                 database_buffer_started = time.perf_counter()
                 detection_buffer.extend((decoded.frame_index, decoded.timestamp, b.track_id, b.class_id, b.confidence, b.x1, b.y1, b.x2, b.y2) for b in boxes)
-                frame_buffer.append((decoded.frame_index, decoded.timestamp, len(boxes), len(persons), len(balls), keeper.track_id if keeper is not None and identity_confidence >= minimum_identity_confidence else None))
+                confirmed = keeper is not None and identity_confidence >= minimum_identity_confidence and identity_source == "confirmed"
+                frame_buffer.append((decoded.frame_index, decoded.timestamp, len(boxes), len(persons), len(balls),
+                                     keeper.track_id if confirmed else None,
+                                     "confirmed" if confirmed else ("provisional" if identity is not None and identity.provisional_match is not None else "unknown"),
+                                     float(identity_confidence), identity.last_match_reason if identity is not None else "bootstrap_pending",
+                                     identity.stable_identity_id if confirmed else None))
                 database_buffer_ms = (time.perf_counter() - database_buffer_started) * 1000.0
                 if len(frame_buffer) >= 250:
                     db_started = time.perf_counter()
