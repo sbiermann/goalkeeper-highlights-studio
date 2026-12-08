@@ -271,7 +271,7 @@ class AutomaticGoalkeeperDetector:
             min_confidence = float(self.cfg.get("bootstrap_restart_min_confidence", min_confidence))
             min_margin = float(self.cfg.get("bootstrap_restart_min_margin", min_margin))
         selected = best["score"] >= float(self.cfg.get("bootstrap_min_score", .50)) and confidence >= min_confidence and margin >= min_margin
-        evidence = self.tracks[int(best["segment_id"])]
+        evidence = self.tracks[int(best.get("segment_id", best["track_id"]))]
         result = {
             "segment_splits": self.segment_splits, "selected": selected, "keeper_label": "Keeper #1", "selected_track_id": int(best["track_id"]) if selected else None,
             "logical_identity_id": best.get("logical_identity_id", f"keeper-candidate-track-{best['track_id']}"),
