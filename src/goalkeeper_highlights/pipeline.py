@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Callable
 
+from .models import Candidate
 from .classification import classify, refine_compact_windows
 from .detection import clamp_clip_windows_to_sources, detect
 from .diagnostics import create_debug_package
@@ -30,6 +31,12 @@ def run(
     progress_callback: ProgressCallback | None = None,
     analysis_duration_seconds: float | None = None,
 ) -> dict[str, object]:
+    reclassify = bool(config.get("runtime", {}).get("reclassify_only", False))
+    if reclassify and overwrite:
+        raise ValueError("--reclassify-only cannot be combined with --overwrite")
+    if reclassify and not (output / "analysis.sqlite3").is_file():
+        raise ValueError("No existing analysis database")
+    previous_manifest = json.loads((output / "source_manifest.json").read_text(encoding="utf-8")) if reclassify else None
     verbose = bool(config.get("runtime", {}).get("verbose_console", False))
     set_verbose(verbose)
     require_tool(ffmpeg)
@@ -54,6 +61,9 @@ def run(
     total_started = time.perf_counter()
     try:
         source_manifest = prepare_source_timeline(source, output, ffmpeg, ffprobe, overwrite, progress_callback)
+        if reclassify and previous_manifest != source_manifest.as_dict():
+            (output / "source_manifest.json").write_text(json.dumps(previous_manifest, indent=2), encoding="utf-8")
+            raise ValueError("Source timeline differs from cached analysis")
         analysis_video = source_manifest
         duration = source_manifest.total_duration_seconds
         if analysis_duration_seconds is not None:
@@ -62,7 +72,19 @@ def run(
             print(f"Source: {source}\nFiles: {len(source_manifest.files)}\nDuration: {duration/60:.1f} minutes")
         detection_started = time.perf_counter()
         candidates = store.load_candidates() if config["runtime"]["resume"] and store.get_state("detection_complete", False) else []
-        if candidates:
+        if reclassify:
+            if not store.get_state("detection_complete", False):
+                raise ValueError("Cached detection is incomplete")
+            snapshot = store.get_state("preclassification_candidates")
+            if snapshot is None:
+                # Legacy caches are usable only if no visual classification was performed.
+                candidates = store.load_candidates()
+                if any(c.qwen_first_pass_called or c.qwen_raw for c in candidates):
+                    raise ValueError("Legacy cache already classified; run full analysis once")
+                snapshot = [c.as_dict() for c in candidates]
+                store.set_state("preclassification_candidates", snapshot)
+            candidates = [Candidate(**item) for item in snapshot]
+        elif candidates:
             if verbose:
                 print(f"Resume: using {len(candidates)} cached candidates.")
         else:
@@ -71,6 +93,7 @@ def run(
                 detection_progress = lambda value, message: progress_callback(0.04 + 0.91 * max(0.0, min(1.0, value)), message)
             candidates = detect(analysis_video, duration, config, store=store, progress_callback=detection_progress, profiler=profiler)
             store.replace_candidates(candidates)
+            store.set_state("preclassification_candidates", [c.as_dict() for c in candidates])
             store.set_state("detection_complete", True)
         timings["analysis_seconds"] = time.perf_counter() - detection_started
         timings["video_duration_seconds"] = duration
@@ -102,6 +125,11 @@ def run(
         rejected_dir = output / "rejected"
         export_rejected = bool(config.get("runtime", {}).get("export_rejected", True)) and not benchmark_mode
 
+        if reclassify:
+            for directory in (clips_dir, rejected_dir):
+                if directory.exists():
+                    shutil.rmtree(directory)
+            (output / "goalkeeper_highlights.mp4").unlink(missing_ok=True)
         jobs: list[tuple[Path, object]] = []
         accepted: list[Path] = []
         accepted_categories: list[str] = []
