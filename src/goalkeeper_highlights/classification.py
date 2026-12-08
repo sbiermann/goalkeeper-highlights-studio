@@ -5,6 +5,7 @@ import json
 import re
 import time
 from typing import Any
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -14,12 +15,30 @@ from PIL import Image
 from .models import Candidate
 
 
-def extract_frames(video, candidate: Candidate, count: int, keeper_lookup=None) -> list[Image.Image]:
+def review_timestamps(candidate: Candidate, count: int) -> list[float]:
+    count = max(3, count)
+    center = min(candidate.end, max(candidate.start, candidate.trigger_time))
+    lo, hi = max(candidate.start, center-1.5), min(candidate.end, center+1.5)
+    if candidate.start <= candidate.action_start <= center <= candidate.action_end <= candidate.end:
+        lo = min(lo, candidate.action_start)
+        hi = max(hi, candidate.action_end)
+    values = [candidate.start, candidate.end, center]
+    values.extend(np.linspace(lo, hi, count-2).tolist())
+    unique = sorted(set(values))
+    while len(unique) > count:
+        removable = [i for i in range(1,len(unique)-1) if unique[i] != center]
+        if not removable:
+            break
+        del unique[min(removable, key=lambda i: min(unique[i]-unique[i-1], unique[i+1]-unique[i]))]
+    return unique
+
+
+def extract_frames(video, candidate: Candidate, count: int, keeper_lookup=None, ball_lookup=None, debug_dir=None) -> list[Image.Image]:
     frames: list[Image.Image] = []
     current_path = None
     cap = None
     try:
-        for timestamp in np.linspace(candidate.start, candidate.end, max(3, count)):
+        for timestamp in review_timestamps(candidate, count):
             if hasattr(video, "locate"):
                 item, local_timestamp = video.locate(float(timestamp))
                 path = item.path
@@ -34,6 +53,10 @@ def extract_frames(video, candidate: Candidate, count: int, keeper_lookup=None) 
             cap.set(cv2.CAP_PROP_POS_MSEC, local_timestamp * 1000)
             ok, frame = cap.read()
             if ok:
+                ball = ball_lookup(float(timestamp)) if ball_lookup else None
+                if ball is not None:
+                    bx1, by1, bx2, by2 = map(int, ball)
+                    cv2.circle(frame, ((bx1+bx2)//2,(by1+by2)//2), max(8,(bx2-bx1)//2+4), (0,255,0), 2)
                 box = keeper_lookup(float(timestamp)) if keeper_lookup else None
                 if box is not None:
                     h, w = frame.shape[:2]
@@ -45,9 +68,20 @@ def extract_frames(video, candidate: Candidate, count: int, keeper_lookup=None) 
                         crop = frame[max(0,y1-pad):min(h,y2+pad), max(0,x1-pad):min(w,x2+pad)].copy()
                         cv2.rectangle(frame, (x1,y1), (x2,y2), (0,255,255), 2)
                         # Combine overview and detail into one bounded image.
-                        detail = cv2.resize(crop, (w//2, h))
+                        scale = min((w//2)/crop.shape[1], h/crop.shape[0])
+                        resized = cv2.resize(crop, (max(1,round(crop.shape[1]*scale)), max(1,round(crop.shape[0]*scale))))
+                        detail = np.zeros((h,w//2,3), dtype=frame.dtype)
+                        dy, dx = (h-resized.shape[0])//2, (w//2-resized.shape[1])//2
+                        detail[dy:dy+resized.shape[0],dx:dx+resized.shape[1]] = resized
                         frame = np.concatenate((frame, detail), axis=1)
-                frames.append(Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)))
+                label = f"Image {len(frames)+1} | {timestamp:.2f}s"
+                cv2.putText(frame, label, (12,35), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0,0,0), 5)
+                cv2.putText(frame, label, (12,35), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (255,255,255), 2)
+                image = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+                frames.append(image)
+                if debug_dir is not None:
+                    debug_dir.mkdir(parents=True, exist_ok=True)
+                    image.save(debug_dir / f"{len(frames):02d}_{timestamp:.3f}.png")
     finally:
         if cap is not None:
             cap.release()
@@ -161,7 +195,7 @@ def should_retry_qwen(*, confidence: float, contact: bool, parse_failed: bool, c
     return False
 
 
-def classify(video, candidates: list[Candidate], config: dict, keeper_lookup=None, progress_callback=None) -> dict[str, float | int]:
+def classify(video, candidates: list[Candidate], config: dict, keeper_lookup=None, progress_callback=None, ball_lookup=None, debug_dir=None) -> dict[str, float | int]:
     cfg = config["qwen"]
     if not cfg["enabled"]:
         heuristic_started = time.perf_counter()
@@ -249,20 +283,20 @@ def classify(video, candidates: list[Candidate], config: dict, keeper_lookup=Non
         try:
             candidate.qwen_first_pass_called = True
             first_pass_started = time.perf_counter()
-            images = extract_frames(video, candidate, min(int(cfg["frames_per_candidate"]), int(cfg.get("max_review_frames", 8))), keeper_lookup)
+            images = extract_frames(video, candidate, min(int(cfg["frames_per_candidate"]), int(cfg.get("max_review_frames", 8))), keeper_lookup, ball_lookup, Path(debug_dir)/f"{index:03d}"/"first" if debug_dir else None)
             if len(images) < 3:
                 raise RuntimeError("Zu wenige Frames aus dem Kandidatenclip gelesen")
             content = [{"type": "image", "image": image} for image in images]
             content.append({
                 "type": "text",
                 "text": (
-                    "Inspect the chronological football images. A yellow rectangle, if present, identifies the tracked goalkeeper; the right panel is a detail view. Tracking may be wrong. "
+                    "Inspect the chronological football images. A yellow rectangle, if present, identifies the tracked goalkeeper; a green circle marks a detected ball hypothesis; the right panel is a detail view. Tracking may be wrong. "
                     "Do not infer contact from proximity, posture or a ball passing nearby. Report only directly visible evidence. "
                     "A defending corner requires a visible restart from the corner toward the tracked goalkeeper's goal. "
                     "If evidence is missing or ambiguous use unknown, not a guess. "
                     "Return a JSON object with fields: goalkeeper_contact (boolean or null), defending_corner (boolean or null), "
                     "category (save, catch, punch, clearance, pass, goal_kick, throw, dribble, corner_kick, none, unknown), "
-                    "evidence (visible_contact, visible_corner, visible_no_contact, unknown), evidence_frames (list of 1-based image numbers), "
+                    "evidence (visible_contact, visible_corner, visible_no_contact, unknown), evidence_frames (list of image numbers printed on the supplied images only), "
                     "confidence and quality_score (numbers from zero to one), description (specific visible observation)."
                 ),
             })
@@ -273,7 +307,7 @@ def classify(video, candidates: list[Candidate], config: dict, keeper_lookup=Non
             with torch.inference_mode():
                 generated = model.generate(**inputs, max_new_tokens=200, do_sample=False)
             raw = processor.batch_decode(generated[:, inputs["input_ids"].shape[1]:], skip_special_tokens=True)[0]
-            data = parse_json(raw)
+            data = normalize_visual_evidence(parse_json(raw), len(images))
             contact, corner = parse_visual_evidence(data)
             qwen_confidence = max(0.0, min(1.0, float(data.get("confidence", 0.0))))
             qwen_quality = max(0.0, min(1.0, float(data.get("quality_score", qwen_confidence))))
@@ -291,7 +325,9 @@ def classify(video, candidates: list[Candidate], config: dict, keeper_lookup=Non
                 confidence=qwen_confidence, contact=contact, parse_failed=False, candidate=candidate, config=config
             )
 
-            if uncertain:
+            if uncertain and data.get("evidence") != "unknown":
+                if progress_callback:
+                    progress_callback(index, len(candidates), "zweite Prüfung")
                 candidate.qwen_retry_count += 1
                 candidate.qwen_second_pass_called = True
                 second_pass_started = time.perf_counter()
@@ -306,19 +342,19 @@ def classify(video, candidates: list[Candidate], config: dict, keeper_lookup=Non
                 candidate.end = candidate.end + float(retry_cfg.get("retry_context_after", 2.0))
                 
                 try:
-                    retry_images = extract_frames(video, candidate, min(int(retry_cfg.get("retry_frames", 12)), int(cfg.get("max_review_frames", 8))), keeper_lookup)
+                    retry_images = extract_frames(video, candidate, min(int(retry_cfg.get("retry_frames", 12)), int(cfg.get("max_review_frames", 8))), keeper_lookup, ball_lookup, Path(debug_dir)/f"{index:03d}"/"retry" if debug_dir else None)
                     if len(retry_images) >= 3:
                         retry_content = [{"type": "image", "image": image} for image in retry_images]
                         retry_content.append({
                             "type": "text",
                             "text": (
-                                "Inspect the chronological football images. A yellow rectangle, if present, identifies the tracked goalkeeper; the right panel is a detail view. Tracking may be wrong. "
+                                "Inspect the chronological football images. A yellow rectangle, if present, identifies the tracked goalkeeper; a green circle marks a detected ball hypothesis; the right panel is a detail view. Tracking may be wrong. "
                     "Do not infer contact from proximity, posture or a ball passing nearby. Report only directly visible evidence. "
                     "A defending corner requires a visible restart from the corner toward the tracked goalkeeper's goal. "
                     "If evidence is missing or ambiguous use unknown, not a guess. "
                     "Return a JSON object with fields: goalkeeper_contact (boolean or null), defending_corner (boolean or null), "
                     "category (save, catch, punch, clearance, pass, goal_kick, throw, dribble, corner_kick, none, unknown), "
-                    "evidence (visible_contact, visible_corner, visible_no_contact, unknown), evidence_frames (list of 1-based image numbers), "
+                    "evidence (visible_contact, visible_corner, visible_no_contact, unknown), evidence_frames (list of image numbers printed on the supplied images only), "
                     "confidence and quality_score (numbers from zero to one), description (specific visible observation)."
                             ),
                         })
@@ -329,7 +365,7 @@ def classify(video, candidates: list[Candidate], config: dict, keeper_lookup=Non
                         with torch.inference_mode():
                             retry_generated = model.generate(**retry_inputs, max_new_tokens=200, do_sample=False)
                         raw = processor.batch_decode(retry_generated[:, retry_inputs["input_ids"].shape[1]:], skip_special_tokens=True)[0]
-                        data = parse_json(raw)
+                        data = normalize_visual_evidence(parse_json(raw), len(retry_images))
                         contact, corner = parse_visual_evidence(data)
                         qwen_confidence = max(0.0, min(1.0, float(data.get("confidence", 0.0))))
                         qwen_quality = max(0.0, min(1.0, float(data.get("quality_score", qwen_confidence))))
@@ -435,3 +471,26 @@ def apply_visual_decision(candidate: Candidate, data: dict, cfg: dict, *, repeat
             candidate.rejection_reason = "visual_no_contact_weak_tracking"
             reason = candidate.rejection_reason
     candidate.score_breakdown["visual_decision_reason"] = reason
+
+
+def normalize_visual_evidence(data: dict, frame_count: int) -> dict:
+    result = dict(data)
+    allowed = {"visible_contact", "visible_corner", "visible_no_contact", "unknown"}
+    evidence = result.get("evidence")
+    if isinstance(evidence, dict):
+        positive = [key for key in allowed if evidence.get(key) is True]
+        evidence = positive[0] if len(positive) == 1 else "unknown"
+    if not isinstance(evidence, str) or evidence not in allowed:
+        evidence = "unknown"
+    frames = result.get("evidence_frames")
+    if not isinstance(frames, list) or not frames or any(type(n) is not int or not 1 <= n <= frame_count for n in frames):
+        evidence = "unknown"
+        frames = []
+    if evidence == "visible_contact" and result.get("goalkeeper_contact") is not True:
+        evidence = "unknown"
+    if evidence == "visible_no_contact" and result.get("goalkeeper_contact") is not False:
+        evidence = "unknown"
+    if evidence == "visible_corner" and result.get("defending_corner") is not True:
+        evidence = "unknown"
+    result.update(evidence=evidence, evidence_frames=frames)
+    return result
