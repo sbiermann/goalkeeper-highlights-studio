@@ -4414,13 +4414,22 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
             # Only detector-confirmed observations may drive event transitions.
             # Synthetic recovery is display/diagnostic-only: feeding it to the
             # event engine can prolong contact and merge distinct real actions.
-            if keeper is not None and identity_confidence >= minimum_identity_confidence and genuine_balls:
-                closest_ball = min(genuine_balls, key=lambda ball: normalized_distance(ball, keeper))
+            if keeper is not None and identity_source == "confirmed" and identity_confidence >= minimum_identity_confidence and genuine_balls:
+                if len(genuine_balls) == 1:
+                    closest_ball = genuine_balls[0]
+                elif event_engine.history:
+                    previous = event_engine.history[-1]
+                    dt = decoded.timestamp - previous.timestamp
+                    if 0 < dt <= float(event_cfg.get("ball_lost_finalize_seconds", .55)):
+                        ranked = sorted(genuine_balls, key=lambda b: math.hypot(b.center[0]-previous.ball_x, b.center[1]-previous.ball_y))
+                        distances = [math.hypot(b.center[0]-previous.ball_x, b.center[1]-previous.ball_y) for b in ranked]
+                        if distances[1]-distances[0] >= max(2.0, keeper.diagonal*.15):
+                            closest_ball = ranked[0]
             ball_selection_ms = (time.perf_counter() - ball_selection_started) * 1000.0
             event_engine_started = time.perf_counter()
             emitted = event_engine.update(
                 decoded.timestamp,
-                keeper if identity_confidence >= minimum_identity_confidence else None,
+                keeper if identity_source == 'confirmed' and identity_confidence >= minimum_identity_confidence else None,
                 closest_ball,
                 identity_confidence,
             )
