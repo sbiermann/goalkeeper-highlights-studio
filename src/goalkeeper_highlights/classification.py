@@ -16,19 +16,30 @@ from .models import Candidate
 
 
 def review_timestamps(candidate: Candidate, count: int) -> list[float]:
-    """Reserve context frames without diluting the local action sequence."""
+    """Sample contact densely and reserve context for distinct action phases."""
     count = max(3, count)
-    center = min(candidate.end, max(candidate.start, candidate.trigger_time))
-    lo, hi = max(candidate.start, center-1.5), min(candidate.end, center+1.5)
-    values = {candidate.start, candidate.end, center}
-    local = sorted(np.linspace(lo, hi, max(3, count*2)).tolist(),
-                   key=lambda t: abs(t-center))
-    # Spread local samples across both sides of the trigger.
-    targets = np.linspace(lo, hi, max(2, count-2)).tolist()
-    for t in targets + local:
+    start, end = candidate.start, candidate.end
+    center = min(end, max(start, candidate.trigger_time))
+    clamp = lambda t: min(end, max(start, float(t)))
+    action_start = clamp(candidate.action_start if candidate.action_start is not None else center)
+    action_end = clamp(candidate.action_end if candidate.action_end is not None else center)
+    values = {start, end, center}
+    priorities = [center-.6, center+.6, action_start, action_end,
+                  center-1.5, center+1.5, (action_start+center)/2,
+                  (action_end+center)/2]
+    for t in priorities:
         if len(values) >= count:
             break
-        values.add(float(t))
+        values.add(clamp(t))
+    while len(values) < count:
+        ordered = sorted(values)
+        gaps = [(right-left, left, right) for left,right in zip(ordered, ordered[1:])]
+        if not gaps:
+            break
+        gap,left,right = max(gaps)
+        if gap < .01:
+            break
+        values.add((left+right)/2)
     return sorted(values)
 
 
@@ -73,7 +84,7 @@ def extract_frames(video, candidate: Candidate, count: int, keeper_lookup=None, 
                         dy, dx = (h-resized.shape[0])//2, (w//2-resized.shape[1])//2
                         detail[dy:dy+resized.shape[0],dx:dx+resized.shape[1]] = resized
                         frame = np.concatenate((frame, detail), axis=1)
-                label = f"Image {len(frames)+1} | {timestamp:.2f}s"
+                label = f"Image {len(frames)+1} | {timestamp:.2f}s | keeper: {'tracked' if box is not None else 'unknown'} | ball: {'detected' if ball is not None else 'unknown'}"
                 cv2.putText(frame, label, (12,35), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0,0,0), 5)
                 cv2.putText(frame, label, (12,35), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (255,255,255), 2)
                 image = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
