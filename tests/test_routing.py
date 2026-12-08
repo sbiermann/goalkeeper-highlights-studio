@@ -147,3 +147,25 @@ def test_compact_windows_preserve_action_and_merged_phases():
         c.merged_from = ["phase"]
         refine_compact_windows([c], cfg)
         assert (c.start, c.end) == (offset, offset+30)
+
+
+def test_weak_continuation_does_not_prevent_compact_window():
+    from goalkeeper_highlights.classification import refine_compact_windows
+    cfg = {"compact_action_windows": {"enabled": True}}
+    c = Candidate(0, 30, 12, 0.3, 1, category="catch_or_control",
+                  action_start=10, action_end=14)
+    c.score_breakdown["recovery_continuation_valid"] = 1.0
+    refine_compact_windows([c], cfg)
+    assert (c.start, c.end) == (7, 17)
+    assert c.score_breakdown["compact_window_applied"] == 1.0
+    c.start, c.end = 0, 30
+    c.departure_speed = 0.8
+    refine_compact_windows([c], cfg)
+    assert (c.start, c.end) == (0, 30)
+    assert c.score_breakdown["compact_window_reason"] == "corroborated_continuation"
+
+
+def test_reclassify_cli_flag():
+    from goalkeeper_highlights.cli import parser
+    args = parser().parse_args(["analyze", "video.mp4", "--reclassify-only", "--qwen"])
+    assert args.reclassify_only and args.qwen and not args.overwrite
