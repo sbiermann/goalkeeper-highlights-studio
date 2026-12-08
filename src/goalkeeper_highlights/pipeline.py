@@ -113,7 +113,7 @@ def run(
         classification_stats = classify(
             analysis_video, candidates, config,
             keeper_lookup=store.keeper_box_at,
-            ball_lookup=store.ball_box_at,
+            ball_lookup=lambda timestamp: store.ball_box_at(timestamp, minimum_confidence=float(config['keeper'].get('minimum_ball_confidence', .15))),
             debug_dir=visual_debug if config.get("diagnostics", {}).get("enabled", True) else None,
             progress_callback=(lambda i, n, msg: progress_callback(0.96 + 0.02*i/max(1,n), f"Qwen {i}/{n}: {msg}")) if progress_callback else None,
         )
