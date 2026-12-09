@@ -16,9 +16,14 @@ import torch
 
 from .decoder import DecoderItem, PrefetchDecoder, create_decoder
 from .models import Box, Candidate
+from .corner_detection import DefensiveCornerDetector
 from .event_engine import GoalkeeperEventEngine
 from .profiling import PerformanceProfiler
 from .keeper_bootstrap import AutomaticGoalkeeperDetector
+from .keeper_identity import KeeperIdentity, KeeperMatch
+from .action_localization import ActionEvidence, localize_recovery
+from .keeper_profile import profile_path, load_profile, save_profile, match_profile
+from .keeper_appearance import _appearance_histogram, _hist_similarity, _shirt_contrast, full_clothing_visible
 
 # v0.13.11: Helper to detect controlled goalkeeper releases (punts, throws, rolls, passes)
 def detect_controlled_release(candidate: Candidate, items: list[Candidate], clips_cfg: dict[str, Any]) -> dict[str, Any]:
@@ -65,16 +70,11 @@ def detect_controlled_release(candidate: Candidate, items: list[Candidate], clip
         
         if 0 <= gap <= search_window and other.keeper_label == candidate.keeper_label:
             # If the next event is a distribution or has strong departure, it's our release
-            if other.category == "distribution" or other.departure_speed >= min_departure:
+            if other.departure_speed >= min_departure and other.ball_confidence >= .25 and other.contact_frames >= 2:
                 res["controlled_release_detected"] = 1.0
                 res["controlled_release_time"] = other.action_end or other.trigger_time
                 return res
             
-            # If it's a generic recovery with some motion, it could be the release
-            if other.recovery_candidate and (other.departure_speed >= 0.25 or other.keeper_motion >= 0.2):
-                res["controlled_release_detected"] = 1.0
-                res["controlled_release_time"] = other.action_end or other.trigger_time
-                return res
                 
     return res
 
@@ -244,13 +244,13 @@ def find_recovery_distribution_continuation(candidate: Candidate, items: list[Ca
         gap = other_start - anchor
         
         # Must be in future, within search window, and not too huge a gap between actual actions
-        if 0 <= gap <= search_window:
+        if 0 <= gap <= min(search_window, max_gap):
             # Same keeper check
             if other.keeper_label != candidate.keeper_label:
                 continue
                 
             # Category check
-            is_dist = other.category in distribution_categories or other.departure_speed >= 0.35
+            is_dist = (other.category in distribution_categories or other.departure_speed >= 0.35) and other.ball_confidence >= .25 and other.contact_frames >= 2 and other.departure_speed >= .15
             
             if is_dist:
                 # If rejected, only use if explicitly allowed
@@ -322,7 +322,7 @@ def is_valid_recovery_continuation(candidate: Candidate, clips_cfg: dict[str, An
     ) and (
         ball_confidence >= min_ball_confidence or interaction_score >= min_interaction
     )
-    variant_d = has_distribution_signal
+    variant_d = has_distribution_signal and ball_confidence >= min_ball_confidence and contact_frames >= min_contact_frames and departure >= min_dynamic_signal
 
     valid = (variant_a or variant_b or variant_c or variant_d) and not weak_signature
     if require_ball_dynamics and not has_distribution_signal and not variant_b and not has_ball_dynamics:
@@ -1164,6 +1164,8 @@ def recover_missed_keeper_actions(store, existing: list[Candidate], duration: fl
             ball_motion = math.hypot(bx-pbx, by-pby)/diag/dt
             if previous_distance is not None:
                 approach = max(0.0, previous_distance-distance)/dt
+            if dt > float(recovery_cfg.get('maximum_observation_gap', .5)) or row.get('keeper_track_id') != previous.get('keeper_track_id'):
+                keeper_motion = ball_motion = approach = 0.0
         previous = row
         previous_distance = distance
         dynamic = keeper_motion >= motion_limit or ball_motion >= ball_motion_limit or approach >= approach_limit
@@ -1191,7 +1193,7 @@ def recover_missed_keeper_actions(store, existing: list[Candidate], duration: fl
         if len(group) < min_frames and not single_frame_dynamic:
             continue
         start_t, end_t = group[0][0], group[-1][0]
-        if any(start_t <= c.end + mask_margin and end_t >= c.start - mask_margin for c in accepted_mask):
+        if any(start_t <= max(c.action_end or c.trigger_time, c.trigger_time) + mask_margin and end_t >= min(c.action_start or c.trigger_time, c.trigger_time) - mask_margin for c in accepted_mask):
             continue
         min_distance = min(v[1] for v in group)
         score = min(0.82, 0.36 + 0.18*(1-min_distance/close_limit)
@@ -1209,7 +1211,7 @@ def recover_missed_keeper_actions(store, existing: list[Candidate], duration: fl
                              "recovery_ball_motion": max_ball_motion, "recovery_approach": max_approach,
                              "recovery_frames": len(group),
                              "bootstrap_recovery_candidate": 1.0 if start_t <= 20.0 else 0.0},
-            action_start=max(0.0, start_t-before), action_end=end_t,
+            action_start=start_t, action_end=end_t,
             clip_boundary_reason="dynamic_recovery_pass", recovery_candidate=True,
         ))
     return recovered
@@ -1248,7 +1250,7 @@ def recover_uncovered_activity_windows(store, existing: list[Candidate], duratio
     for bucket, group in sorted(buckets.items()):
         start = bucket * bucket_seconds
         end = start + bucket_seconds
-        if any(c.start - mask <= end and c.end + mask >= start for c in existing):
+        if any(c.accepted and min(c.action_start or c.trigger_time, c.trigger_time) - mask <= end and max(c.action_end or c.trigger_time, c.trigger_time) + mask >= start for c in existing):
             continue
         centers: list[tuple[float, float]] = []
         ball_conf = 0.0
@@ -3727,280 +3729,6 @@ def _crop(frame: np.ndarray, box: Box) -> np.ndarray | None:
     return frame[y1:torso_y2, x1:x2]
 
 
-def _appearance_histogram(frame: np.ndarray, box: Box) -> np.ndarray | None:
-    crop = _crop(frame, box)
-    if crop is None or crop.size == 0:
-        return None
-    h, w = crop.shape[:2]
-    # Central upper torso: reduces grass, shorts, skin and neighbouring players.
-    crop = crop[max(0, int(h*0.08)):max(1, int(h*0.62)), max(0, int(w*0.18)):max(1, int(w*0.82))]
-    if crop.size == 0:
-        return None
-    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
-    saturation = hsv[:, :, 1]
-    value = hsv[:, :, 2]
-    hue = hsv[:, :, 0]
-    mask = ((saturation >= 35) & (value >= 35)).astype(np.uint8) * 255
-    # Exclude likely pitch-green pixels. This is intentionally broad and only
-    # removes pixels when they are sufficiently saturated.
-    green = ((hue >= 32) & (hue <= 92) & (saturation >= 55))
-    mask[green] = 0
-    if cv2.countNonZero(mask) < 20:
-        mask = None
-    hist = cv2.calcHist([hsv], [0, 1], mask, [30, 16], [0, 180, 0, 256])
-    cv2.normalize(hist, hist, 1, 0, cv2.NORM_L1)
-    return hist
-
-
-def _hist_similarity(reference: np.ndarray | None, current: np.ndarray | None) -> float:
-    if reference is None or current is None:
-        return 0.5
-    distance = float(cv2.compareHist(reference, current, cv2.HISTCMP_BHATTACHARYYA))
-    return max(0.0, min(1.0, 1.0-distance))
-
-
-def _shirt_contrast(candidate: np.ndarray | None, peers: list[np.ndarray | None]) -> float:
-    """How different a shirt is from the most similar visible outfield shirts."""
-    if candidate is None:
-        return 0.5
-    distances = []
-    for peer in peers:
-        if peer is None:
-            continue
-        distances.append(float(cv2.compareHist(candidate, peer, cv2.HISTCMP_BHATTACHARYYA)))
-    if not distances:
-        return 0.5
-    distances.sort()
-    # Median of the three closest peers is robust against one similarly coloured referee.
-    nearest = distances[:min(3, len(distances))]
-    return max(0.0, min(1.0, float(np.median(nearest)) / 0.70))
-
-
-@dataclass
-class KeeperMatch:
-    box: Box
-    confidence: float
-    reidentified: bool = False
-
-
-class KeeperIdentity:
-    """Stable goalkeeper identity independent from ByteTrack IDs.
-
-    Version 0.7 weighting:
-      * 45% shirt-colour contrast against all other visible people
-      * 30% location in a configured goal/penalty-area region
-      * 15% spatial continuity
-      * 10% similarity to the initially selected goalkeeper shirt
-
-    A referee can also have a unique shirt, but normally receives a low goal-area
-    score. ByteTrack IDs are treated as temporary implementation details.
-    """
-
-    def __init__(self, frame: np.ndarray, box: Box, cfg: dict, width: int, height: int) -> None:
-        self.cfg = cfg
-        self.width = width
-        self.height = height
-        self.track_id = box.track_id
-        self.last_box = box
-        self.reference_hist = _appearance_histogram(frame, box)
-        self.last_seen_timestamp = 0.0
-        self.pending_track_id: int | None = None
-        self.pending_count = 0
-        self.provisional_match: KeeperMatch | None = None
-        self.last_ranked_candidates: list[dict[str, float | int | None]] = []
-        self.last_switch_timestamp = -999.0
-        self.stable_identity_id = 1
-        # Never turn an unconfirmed candidate into a goalkeeper observation.
-        self.last_match_reason = "initial"
-
-    def _rect_score(self, box: Box, rect: list[float]) -> float:
-        x1, y1, x2, y2 = rect
-        cx, cy = box.center[0]/self.width, box.center[1]/self.height
-        if x1 <= cx <= x2 and y1 <= cy <= y2:
-            return 1.0
-        dx = max(x1-cx, 0.0, cx-x2)
-        dy = max(y1-cy, 0.0, cy-y2)
-        return math.exp(-math.hypot(dx, dy)/max(float(self.cfg.get("goal_region_falloff", 0.20)), .01))
-
-    def _goal_area_score(self, box: Box) -> float:
-        regions = self.cfg.get("goal_regions") or [self.cfg.get("goal_roi", [0, 0, 1, 1])]
-        score = max(self._rect_score(box, list(region)) for region in regions)
-        # The referee usually remains around the central corridor rather than either goal.
-        cx, cy = box.center[0]/self.width, box.center[1]/self.height
-        central = self.cfg.get("referee_exclusion_region", [0.15, 0.35, 0.85, 0.65])
-        if central[0] <= cx <= central[2] and central[1] <= cy <= central[3]:
-            score *= float(self.cfg.get("referee_central_penalty", 0.35))
-        return score
-
-    def _continuity_score(self, box: Box) -> float:
-        last_cx, last_cy = self.last_box.center
-        cx, cy = box.center
-        scale = max(self.last_box.diagonal*float(self.cfg.get("reid_position_scale", 4.0)), 1.0)
-        return math.exp(-math.hypot(cx-last_cx, cy-last_cy)/scale)
-
-    def _score_all(self, frame: np.ndarray, persons: list[Box]) -> list[tuple[float, Box, dict[str, float]]]:
-        descriptors = [_appearance_histogram(frame, p) for p in persons]
-        scored = []
-        for index, box in enumerate(persons):
-            peers = descriptors[:index] + descriptors[index+1:]
-            contrast = _shirt_contrast(descriptors[index], peers)
-            goal_area = self._goal_area_score(box)
-            continuity = self._continuity_score(box)
-            reference = _hist_similarity(self.reference_hist, descriptors[index])
-            w_contrast = float(self.cfg.get("reid_shirt_contrast_weight", 0.20))
-            w_goal = float(self.cfg.get("reid_goal_area_weight", 0.25))
-            w_continuity = float(self.cfg.get("reid_continuity_weight", 0.30))
-            w_reference = float(self.cfg.get("reid_reference_weight", 0.25))
-            weight_sum = max(0.001, w_contrast + w_goal + w_continuity + w_reference)
-            score = (w_contrast*contrast + w_goal*goal_area + w_continuity*continuity + w_reference*reference) / weight_sum
-            scored.append((score, box, {
-                "shirt_contrast": contrast,
-                "goal_area": goal_area,
-                "continuity": continuity,
-                "reference_colour": reference,
-            }))
-        return sorted(scored, key=lambda item: item[0], reverse=True)
-
-    def match(self, frame: np.ndarray, persons: list[Box], timestamp: float, balls: list[Box] | None = None) -> KeeperMatch | None:
-        self.provisional_match = None
-        if not persons:
-            self.last_ranked_candidates = []
-            self.last_match_reason = "no_persons"
-            self.pending_track_id, self.pending_count = None, 0
-            return None
-        scored = self._score_all(frame, persons)
-        # Snapshot scores for focused diagnostics. Does not affect matching.
-        self.last_ranked_candidates = [
-            {"track_id": item[1].track_id, "score": round(float(item[0]), 5),
-             **{key: round(float(value), 5) for key, value in item[2].items()}}
-            for item in scored[:3]
-        ]
-        score, best, components = scored[0]
-        exact = next((item for item in scored if self.track_id is not None and item[1].track_id == self.track_id), None)
-        # Keep the exact track if it remains plausible and is not clearly beaten.
-        if exact is not None:
-            exact_score, exact_box, _ = exact
-            margin = float(self.cfg.get("reid_switch_margin", 0.08))
-            if exact_score >= float(self.cfg.get("reid_keep_confidence", 0.50)) and score-exact_score < margin:
-                self.last_box = exact_box
-                self.last_seen_timestamp = timestamp
-                current = _appearance_histogram(frame, exact_box)
-                if current is not None and exact_box.confidence >= 0.55:
-                    self.reference_hist = current if self.reference_hist is None else cv2.addWeighted(self.reference_hist, .97, current, .03, 0)
-                self.pending_track_id, self.pending_count = None, 0
-                self.last_match_reason = "existing_track"
-                return KeeperMatch(exact_box, exact_score, False)
-        if score < float(self.cfg.get("reid_min_confidence", 0.62)):
-            self.pending_track_id, self.pending_count = None, 0
-            self.last_match_reason = "low_confidence"
-            return None
-        # V16.0.3: During a pending handover, a nearly tied alternate player
-        # must not reset the confirmation streak if the prior candidate is still
-        # visible and independently matches appearance AND continuity. Never
-        # accept the provisional candidate as a confirmed keeper here.
-        margin = float(self.cfg.get("reid_new_track_min_margin", 0.06))
-        if len(scored) > 1 and score - scored[1][0] < margin:
-            pending = next((item for item in scored if item[1].track_id == self.pending_track_id), None)
-            min_reference = float(self.cfg.get("reid_new_track_min_reference_similarity", 0.50))
-            min_continuity = float(self.cfg.get("reid_pending_hysteresis_min_continuity", 0.80))
-            max_deficit = float(self.cfg.get("reid_pending_hysteresis_max_score_deficit", 0.025))
-            # Identical/overlapping detections are not independent evidence.
-            # Keep the old ambiguity guard in that case (V16 regression).
-            rival_separation = (
-                math.hypot(best.center[0] - pending[1].center[0], best.center[1] - pending[1].center[1])
-                / max(pending[1].diagonal, 1.0)
-                if pending is not None else 0.0
-            )
-            # V16.0.10: An already pending identity may survive a close score tie
-            # when an independently detected ball is much closer to that player
-            # than to any rival. This only preserves the confirmation streak;
-            # it NEVER confirms a keeper early or bypasses appearance checks.
-            # Require repeated pending evidence and strong visual agreement to
-            # avoid the broad identity regression seen in V16.0.5.
-            ball_assisted_pending = False
-            if (bool(self.cfg.get("reid_ball_assisted_pending_enabled", True))
-                    and pending is not None and self.pending_count >= 2
-                    and balls and score - pending[0] <= float(self.cfg.get("reid_ball_pending_max_score_deficit", 0.02))
-                    and pending[0] >= float(self.cfg.get("reid_ball_pending_min_score", 0.72))
-                    and pending[2]["reference_colour"] >= float(self.cfg.get("reid_ball_pending_min_reference", 0.70))
-                    and pending[2]["continuity"] >= float(self.cfg.get("reid_ball_pending_min_continuity", 0.90))):
-                # One unambiguous, real ball; synthetic observations are excluded
-                # by the caller. Compare the *same* ball against every rival.
-                if len(balls) == 1:
-                    pending_distance = normalized_distance(balls[0], pending[1])
-                    rival_distances = [normalized_distance(balls[0], item[1]) for item in scored
-                                       if item[1].track_id != pending[1].track_id]
-                    if (pending_distance <= float(self.cfg.get("reid_ball_pending_max_distance", 0.65))
-                            and rival_distances
-                            and min(rival_distances) - pending_distance >= float(self.cfg.get("reid_ball_pending_min_separation", 0.55))):
-                        ball_assisted_pending = True
-            if (bool(self.cfg.get("reid_pending_hysteresis_enabled", True))
-                    and pending is not None and self.pending_count > 0
-                    and rival_separation >= float(self.cfg.get("reid_pending_hysteresis_min_rival_separation", 0.50))
-                    and score - pending[0] <= max_deficit
-                    and pending[0] >= float(self.cfg.get("reid_min_confidence", 0.62))
-                    and pending[2]["reference_colour"] >= min_reference
-                    and pending[2]["continuity"] >= min_continuity):
-                score, best, components = pending
-                self.last_match_reason = "pending_hysteresis"
-            elif ball_assisted_pending:
-                score, best, components = pending
-                self.last_match_reason = "pending_ball_hysteresis"
-            else:
-                self.pending_track_id, self.pending_count = None, 0
-                self.last_match_reason = "ambiguous_candidates"
-                return None
-        # Appearance must agree with the original keeper, rather than relying
-        # entirely on proximity or being the only player near the goal.
-        if components["reference_colour"] < float(self.cfg.get("reid_new_track_min_reference_similarity", 0.50)):
-            self.pending_track_id, self.pending_count = None, 0
-            self.last_match_reason = "appearance_mismatch"
-            return None
-        required = max(1, int(self.cfg.get("reid_confirmation_frames", 4)))
-        cooldown = float(self.cfg.get("reid_switch_cooldown_seconds", .8))
-        if best.track_id == self.pending_track_id:
-            self.pending_count += 1
-        else:
-            self.pending_track_id, self.pending_count = best.track_id, 1
-        confirmed = self.pending_count >= required and timestamp-self.last_switch_timestamp >= cooldown
-        if confirmed:
-            old_track = self.track_id
-            self.track_id, self.last_box = best.track_id, best
-            self.last_seen_timestamp, self.last_switch_timestamp = timestamp, timestamp
-            # V16.0.4: the appearance reference must follow a *confirmed* handover.
-            # Otherwise it stays tied to the initial camera view, and genuine
-            # keeper tracks can progressively fail the reference-colour gate.
-            # Never update it from a pending or rejected player.
-            current_hist = _appearance_histogram(frame, best)
-            if current_hist is not None and best.confidence >= 0.55:
-                if self.reference_hist is None:
-                    self.reference_hist = current_hist
-                else:
-                    self.reference_hist = cv2.addWeighted(self.reference_hist, .90, current_hist, .10, 0)
-            self.pending_track_id, self.pending_count = None, 0
-            self.last_match_reason = "confirmed_reidentification"
-            return KeeperMatch(best, score, old_track != best.track_id)
-        # Previously this returned `best` despite the pending identity not
-        # being confirmed. Its ball interactions could generate false events.
-        self.last_match_reason = "pending_confirmation"
-        # V16.0.1: retain the observation separately from the confirmed identity.
-        # The pipeline may use it for ball-interaction evidence, but it must not
-        # mutate the stable identity or count as a completed re-identification.
-        if self.pending_count >= max(1, int(self.cfg.get("reid_provisional_min_frames", 2))):
-            self.provisional_match = KeeperMatch(best, score, False)
-        return None
-
-    def reset_tracking_state_for_new_source(self) -> None:
-        """Reset source-local tracking continuity while keeping semantic identity."""
-        self.track_id = None
-        self.last_box = Box(0.0, 0.0, float(self.width), float(self.height), 1.0, PERSON_CLASS, None)
-        self.pending_track_id = None
-        self.pending_count = 0
-        self.provisional_match = None
-        self.last_ranked_candidates = []
-        self.last_switch_timestamp = -999.0
-        self.last_match_reason = "new_source"
-
 def heuristic_score(distance: float, contact_frames: int, ball_confidence: float, identity_confidence: float, cfg: dict) -> float:
     threshold = max(float(cfg.get("distance_factor", 1.35)), 0.01)
     distance_score = max(0.0, min(1.0, 1.0 - distance / threshold))
@@ -4162,14 +3890,21 @@ class _TrackRunner:
         self._callback_event_calls = {}
         self._tracker_update_accum_ms = 0.0
 
+        # Persistence is captured by Ultralytics callbacks at registration.
+        # Reset explicitly at source boundaries, never register persist=False.
+        if source_changed:
+            predictor = getattr(self.model, "predictor", None)
+            for tracker in getattr(predictor, "trackers", []):
+                tracker.reset()
+
         track_started = time.perf_counter()
         if self.mode == "legacy":
-            result = self.model.track(source=frame, persist=not source_changed, **self.kwargs)[0]
+            result = self.model.track(source=frame, persist=True, **self.kwargs)[0]
             self._wrap_callbacks()
             self._wrap_tracker_updates()
         else:
             if source_changed or not self._predictor_initialized or getattr(self.model, "predictor", None) is None:
-                result = self.model.track(source=frame, persist=False, **self.kwargs)[0]
+                result = self.model.track(source=frame, persist=True, **self.kwargs)[0]
                 self._predictor_initialized = True
                 self._wrap_callbacks()
                 self._wrap_tracker_updates()
@@ -4287,103 +4022,121 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
     onnxruntime_available = importlib.util.find_spec("onnxruntime") is not None
 
     load_started = time.perf_counter()
-    if requested_backend == "tensorrt" and not tensorrt_available:
-        effective_backend = "pytorch"
-        backend_fallback_reason = "tensorrt_unavailable"
-    elif requested_backend == "onnx" and not onnxruntime_available:
-        effective_backend = "pytorch"
-        backend_fallback_reason = "onnxruntime_unavailable"
-
-    if effective_backend == "tensorrt":
-        import tensorrt as trt  # type: ignore[import-not-found]
-
-        tensorrt_version = str(getattr(trt, "__version__", ""))
-        cache_dir = Path("models") / "cache"
-        cache_dir.mkdir(parents=True, exist_ok=True)
-        precision_tag = "fp16" if effective_fp16 else "fp32"
-        cache_key = _backend_cache_key(
-            model=model_path,
-            image_size=int(yolo["image_size"]),
-            precision=effective_precision,
-            backend="tensorrt",
-            backend_version=tensorrt_version,
-        )
-        engine_path = cache_dir / f"{model_path.stem}-{int(yolo['image_size'])}-{precision_tag}-{cache_key}.engine"
-        engine_cached = engine_path.exists()
-        if not engine_cached:
-            build_started = time.perf_counter()
-            exporter = YOLO(str(model_path))
-            exported = exporter.export(format="engine", imgsz=int(yolo["image_size"]), half=bool(effective_fp16), device=str(device), verbose=False)
-            exported_path = Path(str(exported))
-            if exported_path != engine_path:
-                engine_path.parent.mkdir(parents=True, exist_ok=True)
-                engine_path.write_bytes(exported_path.read_bytes())
-            engine_build_seconds = time.perf_counter() - build_started
-        model = YOLO(str(engine_path))
-        model_format = "tensorrt_engine"
-    elif effective_backend == "onnx":
-        import onnxruntime as ort  # type: ignore[import-not-found]
-
-        onnxruntime_version = str(getattr(ort, "__version__", ""))
-        providers = list(ort.get_available_providers())
-        onnx_execution_provider = providers[0] if providers else ""
-        cache_dir = Path("models") / "cache"
-        cache_dir.mkdir(parents=True, exist_ok=True)
-        precision_tag = "fp16" if effective_fp16 else "fp32"
-        cache_key = _backend_cache_key(
-            model=model_path,
-            image_size=int(yolo["image_size"]),
-            precision=effective_precision,
-            backend="onnx",
-            backend_version=onnxruntime_version,
-        )
-        onnx_path = cache_dir / f"{model_path.stem}-{int(yolo['image_size'])}-{precision_tag}-{cache_key}.onnx"
-        engine_cached = onnx_path.exists()
-        if not engine_cached:
-            build_started = time.perf_counter()
-            exporter = YOLO(str(model_path))
-            exported = exporter.export(format="onnx", imgsz=int(yolo["image_size"]), half=bool(effective_fp16), device=str(device), verbose=False)
-            exported_path = Path(str(exported))
-            if exported_path != onnx_path:
-                onnx_path.parent.mkdir(parents=True, exist_ok=True)
-                onnx_path.write_bytes(exported_path.read_bytes())
-            engine_build_seconds = time.perf_counter() - build_started
-        model = YOLO(str(onnx_path))
-        model_format = "onnx"
+    retrack = bool(runtime.get("retrack_only", False))
+    cached_frames = None
+    from .cached_person_tracker import CachedPersonTracker
+    cached_tracker = CachedPersonTracker() if retrack and runtime.get("reassociate_persons", False) else None
+    model = None
+    if retrack:
+        if store is None or not runtime.get("store_detections", True):
+            raise ValueError("Retracking requires stored detections")
+        cached_frames = iter(store.cached_detection_frames())
+        effective_backend = "cached_detections"
     else:
-        model = YOLO(yolo["model"])
+        if requested_backend == "tensorrt" and not tensorrt_available:
+            effective_backend = "pytorch"
+            backend_fallback_reason = "tensorrt_unavailable"
+        elif requested_backend == "onnx" and not onnxruntime_available:
+            effective_backend = "pytorch"
+            backend_fallback_reason = "onnxruntime_unavailable"
 
-    backend_load_seconds = time.perf_counter() - load_started
+        if effective_backend == "tensorrt":
+            import tensorrt as trt  # type: ignore[import-not-found]
 
-    warmup_started = time.perf_counter()
-    warmup_frame = np.zeros((max(16, int(yolo["image_size"])), max(16, int(yolo["image_size"])), 3), dtype=np.uint8)
-    warmup_kwargs: dict[str, Any] = {
-        "source": warmup_frame,
-        "persist": False,
-        "tracker": yolo["tracker"],
-        "classes": [PERSON_CLASS, SPORTS_BALL_CLASS],
-        "conf": float(yolo["confidence"]),
-        "iou": float(yolo["iou"]),
-        "imgsz": int(yolo["image_size"]),
-        "device": device,
-        "verbose": False,
-    }
-    if effective_fp16:
-        warmup_kwargs["half"] = True
-    _ = model.track(**warmup_kwargs)
-    warmup_seconds = time.perf_counter() - warmup_started
-    track_runner = _TrackRunner(
-        model,
-        yolo=yolo,
-        device=str(device),
-        fp16_enabled=effective_fp16,
-        mode=track_execution_mode,
-    )
+            tensorrt_version = str(getattr(trt, "__version__", ""))
+            cache_dir = Path("models") / "cache"
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            precision_tag = "fp16" if effective_fp16 else "fp32"
+            cache_key = _backend_cache_key(
+                model=model_path,
+                image_size=int(yolo["image_size"]),
+                precision=effective_precision,
+                backend="tensorrt",
+                backend_version=tensorrt_version,
+            )
+            engine_path = cache_dir / f"{model_path.stem}-{int(yolo['image_size'])}-{precision_tag}-{cache_key}.engine"
+            engine_cached = engine_path.exists()
+            if not engine_cached:
+                build_started = time.perf_counter()
+                exporter = YOLO(str(model_path))
+                exported = exporter.export(format="engine", imgsz=int(yolo["image_size"]), half=bool(effective_fp16), device=str(device), verbose=False)
+                exported_path = Path(str(exported))
+                if exported_path != engine_path:
+                    engine_path.parent.mkdir(parents=True, exist_ok=True)
+                    engine_path.write_bytes(exported_path.read_bytes())
+                engine_build_seconds = time.perf_counter() - build_started
+            model = YOLO(str(engine_path))
+            model_format = "tensorrt_engine"
+        elif effective_backend == "onnx":
+            import onnxruntime as ort  # type: ignore[import-not-found]
+
+            onnxruntime_version = str(getattr(ort, "__version__", ""))
+            providers = list(ort.get_available_providers())
+            onnx_execution_provider = providers[0] if providers else ""
+            cache_dir = Path("models") / "cache"
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            precision_tag = "fp16" if effective_fp16 else "fp32"
+            cache_key = _backend_cache_key(
+                model=model_path,
+                image_size=int(yolo["image_size"]),
+                precision=effective_precision,
+                backend="onnx",
+                backend_version=onnxruntime_version,
+            )
+            onnx_path = cache_dir / f"{model_path.stem}-{int(yolo['image_size'])}-{precision_tag}-{cache_key}.onnx"
+            engine_cached = onnx_path.exists()
+            if not engine_cached:
+                build_started = time.perf_counter()
+                exporter = YOLO(str(model_path))
+                exported = exporter.export(format="onnx", imgsz=int(yolo["image_size"]), half=bool(effective_fp16), device=str(device), verbose=False)
+                exported_path = Path(str(exported))
+                if exported_path != onnx_path:
+                    onnx_path.parent.mkdir(parents=True, exist_ok=True)
+                    onnx_path.write_bytes(exported_path.read_bytes())
+                engine_build_seconds = time.perf_counter() - build_started
+            model = YOLO(str(onnx_path))
+            model_format = "onnx"
+        else:
+            model = YOLO(yolo["model"])
+
+        backend_load_seconds = time.perf_counter() - load_started
+
+        warmup_started = time.perf_counter()
+        warmup_frame = np.zeros((max(16, int(yolo["image_size"])), max(16, int(yolo["image_size"])), 3), dtype=np.uint8)
+        warmup_kwargs: dict[str, Any] = {
+            "source": warmup_frame,
+            "persist": False,
+            "tracker": yolo["tracker"],
+            "classes": [PERSON_CLASS, SPORTS_BALL_CLASS],
+            "conf": float(yolo["confidence"]),
+            "iou": float(yolo["iou"]),
+            "imgsz": int(yolo["image_size"]),
+            "device": device,
+            "verbose": False,
+        }
+        if effective_fp16:
+            warmup_kwargs["half"] = True
+        _ = model.track(**warmup_kwargs)
+        warmup_seconds = time.perf_counter() - warmup_started
+        track_runner = _TrackRunner(
+            model,
+            yolo=yolo,
+            device=str(device),
+            fp16_enabled=effective_fp16,
+            mode=track_execution_mode,
+        )
     if store is not None:
         store.save_video(path=Path(video.source_path) if hasattr(video, "source_path") else Path(video), duration=duration, fps=decoder.fps, width=decoder.width, height=decoder.height, frame_count=decoder.frame_count, decoder=config.get("decoder", {}).get("backend", "pyav"))
 
     identity: KeeperIdentity | None = None
-    automatic_enabled = bool(keeper_cfg.get("automatic_initial_detection", True))
+    selection_mode = keeper_cfg.get("selection_mode", "automatic_with_fallback")
+    if selection_mode not in {"manual_first", "automatic", "automatic_with_fallback"}:
+        raise ValueError(f"Unknown keeper selection mode: {selection_mode}")
+    noninteractive = benchmark_mode and benchmark_force_noninteractive_keeper_selection
+    manual_first = selection_mode == "manual_first" and not noninteractive
+    automatic_enabled = not manual_first and bool(keeper_cfg.get("automatic_initial_detection", True))
+    anchor_path = profile_path(video, store) if manual_first else None
+    saved_anchor = load_profile(anchor_path) if manual_first and not keeper_cfg.get("force_manual_reselection", False) else None
     bootstrap_seconds = max(0.0, float(keeper_cfg.get("bootstrap_seconds", 15.0)))
     bootstrap_max_seconds = max(bootstrap_seconds, float(keeper_cfg.get("bootstrap_max_seconds", 45.0)))
     bootstrap_recheck_seconds = max(1.0, float(keeper_cfg.get("bootstrap_recheck_seconds", 5.0)))
@@ -4415,6 +4168,7 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
     minimum_identity_confidence = float(keeper_cfg.get("minimum_identity_confidence", 0.45))
     event_cfg = config.get("event_engine", {})
     event_engine = GoalkeeperEventEngine(event_cfg, clips, duration, decoder.width, decoder.height)
+    corner_detector = DefensiveCornerDetector(event_cfg.get("defensive_corners", {}), decoder.width, decoder.height, duration)
     current_source_index: int | None = None
     source_stats: dict[int, dict[str, Any]] = {}
     # Diagnostic-only: targeted frames near known failures; no classifier changes.
@@ -4422,6 +4176,8 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
     trace_centers = [float(value) for value in trace_cfg.get("keeper_identity_trace_centers", [])]
     trace_radius = max(0.0, float(trace_cfg.get("keeper_identity_trace_radius_seconds", 12.0)))
     identity_trace: list[dict[str, Any]] = []
+    identity_health = {"frames": 0, "confirmed_frames": 0, "reasons": {}, "ball_frames": 0, "event_ball_frames": 0}
+    trace_all = bool(trace_cfg.get("keeper_identity_trace_all_frames", True))
     benchmark_start = max(0.0, float(runtime.get("benchmark_start_seconds", 0.0)))
     benchmark_duration = max(0.0, float(runtime.get("benchmark_duration_seconds", 0.0)))
     benchmark_end = min(duration, benchmark_start + benchmark_duration) if benchmark_duration > 0 else duration
@@ -4504,6 +4260,7 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
                 if current_source_index is not None:
                     candidates.extend(event_engine.finish(decoded.timestamp))
                 event_engine = GoalkeeperEventEngine(event_cfg, clips, duration, decoder.width, decoder.height)
+                corner_detector = DefensiveCornerDetector(event_cfg.get("defensive_corners", {}), decoder.width, decoder.height, duration)
                 if identity is not None:
                     identity.reset_tracking_state_for_new_source()
                 last_keeper = None
@@ -4520,7 +4277,13 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
             frame_prepare_ms = (time.perf_counter() - frame_prepare_started) * 1000.0
 
             model_track_started = time.perf_counter()
-            result, track_breakdown = track_runner.run(decoded.image, source_changed=source_changed)
+            if retrack:
+                cached = next(cached_frames, None)
+                if cached is None or cached[0] != decoded.frame_index or abs(cached[1]-decoded.timestamp) > .005:
+                    raise ValueError('Cached frame timeline mismatch; use original decoder and frame stride')
+                result, track_breakdown = None, _TrackRuntimeBreakdown()
+            else:
+                result, track_breakdown = track_runner.run(decoded.image, source_changed=source_changed)
             model_track_wall_ms = (time.perf_counter() - model_track_started) * 1000.0
             yolo_speed = getattr(result, "speed", None) or {}
             yolo_preprocess_ms = max(0.0, float(yolo_speed.get("preprocess", 0.0) or 0.0))
@@ -4540,15 +4303,20 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
             track_breakdown.ultralytics_misc_ms = track_ultralytics_misc_ms
             track_breakdown.framework_other_ms = track_ultralytics_misc_ms
             track_framework_other_ms = track_breakdown.framework_other_ms
-            callback_counts = dict(track_runner._last_callback_calls)
-            callback_ms_map = dict(track_runner._last_callback_ms)
+            callback_counts = {} if retrack else dict(track_runner._last_callback_calls)
+            callback_ms_map = {} if retrack else dict(track_runner._last_callback_ms)
             processed_frames += 1
             source_bucket["frames_decoded"] += 1
             source_bucket["frames_sampled"] += 1
             source_bucket["frames_processed"] += 1
             source_bucket["source_duration"] = max(source_bucket["source_duration"], float(decoded.source_local_timestamp))
             boxes_started = time.perf_counter()
-            boxes = box_converter(result)
+            boxes = cached[2] if retrack else box_converter(result)
+            if cached_tracker is not None:
+                if source_changed:
+                    cached_tracker.reset()
+                boxes = cached_tracker.update(decoded.image, boxes, decoded.timestamp)
+                store.update_cached_person_ids(decoded.frame_index, boxes)
             boxes_from_result_ms = (time.perf_counter() - boxes_started) * 1000.0
             persons = [b for b in boxes if b.class_id == PERSON_CLASS]
             balls = [b for b in boxes if b.class_id == SPORTS_BALL_CLASS and b.confidence >= minimum_ball_confidence]
@@ -4586,14 +4354,8 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
                     provisional_distance = float(proximity)
                     provisional_gate = "too_far"
                     if proximity <= float(keeper_cfg.get("reid_provisional_max_ball_distance", 1.15)):
-                        keeper = provisional.box
-                        identity_source = "provisional"
-                        provisional_gate = "passed"
-                        identity_confidence = min(
-                            provisional.confidence,
-                            float(keeper_cfg.get("reid_provisional_identity_confidence_cap", 0.58)),
-                        )
-                        source_bucket["keeper_provisional_ball_frames"] = source_bucket.get("keeper_provisional_ball_frames", 0) + 1
+                        # Provisional observations are diagnostic only.
+                        provisional_gate = "diagnostic_only"
                 if match is not None:
                     identity_source = "confirmed"
                     keeper, identity_confidence = match.box, match.confidence
@@ -4638,7 +4400,9 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
                     bootstrap_result["observation_elapsed_seconds"] = decoded.timestamp
                     bootstrap_complete = selected_box is not None or decoded.timestamp >= bootstrap_max_seconds
                     if selected_box is not None and selected_frame is not None:
-                        identity = KeeperIdentity(selected_frame, selected_box, keeper_cfg, decoder.width, decoder.height)
+                        identity = KeeperIdentity(selected_frame, selected_box, keeper_cfg, decoder.width, decoder.height,
+                                                  reference_profile=bootstrap.selected_profile)
+                        identity_source = 'confirmed'
                         keeper = selected_box
                         identity_confidence = float(bootstrap_result.get("confidence", .7))
                         if verbose_console:
@@ -4649,21 +4413,38 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
                     if store is not None:
                         store.set_state("keeper_detection", bootstrap_result)
 
-            interactive_selection_enabled = bool(keeper_cfg.get("interactive_selection", True)) and not (
+            interactive_selection_enabled = (manual_first or (selection_mode != "automatic" and bool(keeper_cfg.get("interactive_selection", True)))) and not (
                 benchmark_mode and benchmark_force_noninteractive_keeper_selection
             )
 
             if keeper is None and identity is None and bootstrap_complete and interactive_selection_enabled and not interactive_done and persons:
                 if progress_callback:
-                    progress_callback(min(0.03, decoded.timestamp / max(duration, 1)), "Automatische Erkennung unsicher – warte auf Torwartauswahl")
+                    progress_callback(min(0.03, decoded.timestamp / max(duration, 1)), "Torwart auswählen" if manual_first else "Automatische Erkennung unsicher – warte auf Torwartauswahl")
                 selection_started = time.perf_counter()
-                keeper = select_keeper(decoded.image, persons)
+                reused_anchor = False
+                if manual_first and saved_anchor is not None:
+                    keeper = match_profile(decoded.image, persons, saved_anchor, minimum=float(keeper_cfg.get('clothing_min_part_similarity', .55)), minimum_height=int(keeper_cfg.get('clothing_minimum_height', 48)))
+                    reused_anchor = keeper is not None
+                if keeper is None:
+                    keeper = select_keeper(decoded.image, persons)
+                if manual_first and keeper is None:
+                    raise RuntimeError("Manual goalkeeper selection cancelled")
                 interactive_wait_seconds += max(0.0, time.perf_counter() - selection_started)
                 interactive_done = True
                 if keeper:
-                    identity = KeeperIdentity(decoded.image, keeper, keeper_cfg, decoder.width, decoder.height)
+                    anchor = saved_anchor if reused_anchor else (
+                        _appearance_histogram(decoded.image, keeper, include_socks=True) if manual_first else None)
+                    if manual_first and (anchor is None or not full_clothing_visible(decoded.image, keeper, persons, minimum_height=int(keeper_cfg.get('clothing_minimum_height', 48)))):
+                        interactive_done = False
+                        continue  # Retry on a subsequent frame rather than save an unreliable anchor.
+                    if manual_first and not reused_anchor:
+                        save_profile(anchor_path, anchor)
+                    identity = KeeperIdentity(decoded.image, keeper, keeper_cfg, decoder.width, decoder.height, reference_profile=anchor)
+                    identity.last_seen_timestamp = decoded.timestamp
+                    identity.last_clothing_confirmation = decoded.timestamp
                     identity_confidence = 1.0
-                    bootstrap_result = {"selected": True, "method": "interactive_fallback", "keeper_label": "Keeper #1", "selected_track_id": keeper.track_id,
+                    identity_source = 'confirmed'
+                    bootstrap_result = {"selected": True, "method": ("persisted_manual_profile" if reused_anchor else "manual_first" if manual_first else "interactive_fallback"), "keeper_label": "Keeper #1", "selected_track_id": keeper.track_id,
                                         "confidence": 1.0, "manual_confirmation_confidence": 1.0,
                                         "automatic_confidence": float(bootstrap_result.get("confidence", 0.0)),
                                         "automatic_margin_to_second": float(bootstrap_result.get("margin_to_second", 0.0)),
@@ -4672,7 +4453,7 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
                         store.set_state("keeper_detection", bootstrap_result)
                     if verbose_console:
                         print(f"Selected Keeper #1: ByteTrack {keeper.track_id}")
-            if keeper is None and identity is None and bootstrap_complete and not interactive_selection_enabled:
+            if keeper is None and identity is None and bootstrap_complete and not interactive_selection_enabled and keeper_cfg.get('allow_unverified_single_frame_fallback', False):
                 keeper = choose_keeper_auto(persons, decoder.width, decoder.height, keeper_cfg["goal_roi"])
                 if keeper:
                     identity = KeeperIdentity(decoded.image, keeper, keeper_cfg, decoder.width, decoder.height)
@@ -4694,24 +4475,44 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
             # Only detector-confirmed observations may drive event transitions.
             # Synthetic recovery is display/diagnostic-only: feeding it to the
             # event engine can prolong contact and merge distinct real actions.
-            if keeper is not None and identity_confidence >= minimum_identity_confidence and genuine_balls:
-                closest_ball = min(genuine_balls, key=lambda ball: normalized_distance(ball, keeper))
+            if keeper is not None and identity_source == "confirmed" and identity_confidence >= minimum_identity_confidence and genuine_balls:
+                if len(genuine_balls) == 1:
+                    closest_ball = genuine_balls[0]
+                elif event_engine.history:
+                    previous = event_engine.history[-1]
+                    dt = decoded.timestamp - previous.timestamp
+                    if 0 < dt <= float(event_cfg.get("ball_lost_finalize_seconds", .55)):
+                        ranked = sorted(genuine_balls, key=lambda b: math.hypot(b.center[0]-previous.ball_x, b.center[1]-previous.ball_y))
+                        distances = [math.hypot(b.center[0]-previous.ball_x, b.center[1]-previous.ball_y) for b in ranked]
+                        if distances[1]-distances[0] >= max(2.0, keeper.diagonal*.15):
+                            closest_ball = ranked[0]
             ball_selection_ms = (time.perf_counter() - ball_selection_started) * 1000.0
             event_engine_started = time.perf_counter()
             emitted = event_engine.update(
                 decoded.timestamp,
-                keeper if identity_confidence >= minimum_identity_confidence else None,
+                keeper if identity_source == 'confirmed' and identity_confidence >= minimum_identity_confidence else None,
                 closest_ball,
                 identity_confidence,
             )
             event_engine_ms = (time.perf_counter() - event_engine_started) * 1000.0
             candidates.extend(emitted)
-            if trace_centers and any(abs(decoded.timestamp - center) <= trace_radius for center in trace_centers):
+            if identity_source == 'confirmed':
+                corner_detector.calibrate(decoded.timestamp, decoded.image, keeper)
+            candidates.extend(corner_detector.update(decoded.timestamp, keeper if identity_source == 'confirmed' else None, genuine_balls, identity_confidence))
+            eligible = keeper is not None and identity_source == "confirmed" and identity_confidence >= minimum_identity_confidence
+            identity_health["frames"] += 1
+            identity_health["confirmed_frames"] += int(eligible)
+            identity_health["ball_frames"] += int(bool(genuine_balls))
+            identity_health["event_ball_frames"] += int(eligible and closest_ball is not None)
+            reason = identity.last_match_reason if identity is not None else "bootstrap_pending"
+            reasons = identity_health["reasons"]
+            reasons[reason] = reasons.get(reason, 0) + 1
+            if trace_all or (trace_centers and any(abs(decoded.timestamp - center) <= trace_radius for center in trace_centers)):
                 trace_reason = identity.last_match_reason if identity is not None else "bootstrap_pending"
                 pending = identity.provisional_match if identity is not None else None
                 if pending is not None and provisional_gate == "not_available":
                     provisional_gate = "no_ball"
-                effective = keeper is not None and identity_confidence >= minimum_identity_confidence
+                effective = eligible
                 # V16.0.9: recovered balls remain diagnostic-only.
                 # V16.0.7: diagnostics only. The 613s and 1301s misses
                 # cannot safely be rescued by loosening identity thresholds.
@@ -4770,8 +4571,14 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
 
             if store is not None and runtime.get("store_detections", True):
                 database_buffer_started = time.perf_counter()
-                detection_buffer.extend((decoded.frame_index, decoded.timestamp, b.track_id, b.class_id, b.confidence, b.x1, b.y1, b.x2, b.y2) for b in boxes)
-                frame_buffer.append((decoded.frame_index, decoded.timestamp, len(boxes), len(persons), len(balls), keeper.track_id if keeper else None))
+                if not retrack:
+                    detection_buffer.extend((decoded.frame_index, decoded.timestamp, b.track_id, b.class_id, b.confidence, b.x1, b.y1, b.x2, b.y2) for b in boxes)
+                confirmed = keeper is not None and identity_confidence >= minimum_identity_confidence and identity_source == "confirmed"
+                frame_buffer.append((decoded.frame_index, decoded.timestamp, len(boxes), len(persons), len(balls),
+                                     keeper.track_id if confirmed else None,
+                                     "confirmed" if confirmed else ("provisional" if identity is not None and identity.provisional_match is not None else "unknown"),
+                                     float(identity_confidence), identity.last_match_reason if identity is not None else "bootstrap_pending",
+                                     identity.stable_identity_id if confirmed else None))
                 database_buffer_ms = (time.perf_counter() - database_buffer_started) * 1000.0
                 if len(frame_buffer) >= 250:
                     db_started = time.perf_counter()
@@ -4877,6 +4684,8 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
                     progress_callback(min(0.95, decoded.timestamp / max(duration, 1)), msg)
                 last_progress = now
                 progress_reporting_ms = (time.perf_counter() - progress_started) * 1000.0
+        if retrack and next(cached_frames, None) is not None:
+            raise ValueError('Cached timeline contains additional frames')
         candidates.extend(event_engine.finish(effective_detection_duration))
     finally:
         decoder.close()
@@ -4934,14 +4743,19 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
         bootstrap_result["reidentification_count"] = reid_count
         bootstrap_result["mean_tracking_confidence"] = float(np.mean(reid_confidences))
         bootstrap_result["median_tracking_confidence"] = float(np.median(reid_confidences))
+    from .identity_health import summarize_identity_health
+    health = summarize_identity_health(identity_health, float(trace_cfg.get("minimum_confirmed_keeper_fraction", .05)))
+    bootstrap_result["identity_health"] = health
+    if health["warning"]:
+        print("WARNING: " + health["warning"], flush=True)
     bootstrap_result["selection_timed"] = bool(interactive_wait_seconds > 0.0)
     bootstrap_result["interactive_wait_seconds"] = float(interactive_wait_seconds)
     if store is not None:
         store.set_state("keeper_detection", bootstrap_result)
         ordered_source_stats = [source_stats[key] for key in sorted(source_stats)]
         store.set_state("source_diagnostics", ordered_source_stats)
-        if trace_centers:
-            store.set_state("keeper_identity_trace", identity_trace)
+        store.set_state("keeper_identity_trace", identity_trace)
+        store.set_state("keeper_identity_health", health)
     if reid_count:
         if verbose_console:
             print(f"Keeper tracking summary: Keeper #1 re-identified {reid_count}x, median confidence {bootstrap_result.get('median_tracking_confidence', 0.0):.2f}")
@@ -4977,6 +4791,13 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
         candidate.lifecycle_reason = candidate.lifecycle_reason or "dynamic_recovery_pass"
         candidate.lifecycle_events.append({"stage": "recovery", "reason": candidate.lifecycle_reason})
     diagnostic_recovered = recover_uncovered_activity_windows(store, candidates + recovered, duration, config)
+    localization_cfg = clips.get('action_localization', {})
+    if store is not None and localization_cfg.get('enabled', True):
+        evidence = ActionEvidence(store.recovery_observations(), localization_cfg)
+        from .action_windows import source_bounds
+        for candidate in recovered + diagnostic_recovered:
+            lo, hi = source_bounds(candidate, video, duration)
+            localize_recovery(candidate, evidence, lo, hi)
     candidates.extend(recovered)
     candidates.extend(diagnostic_recovered)
     if store is not None:

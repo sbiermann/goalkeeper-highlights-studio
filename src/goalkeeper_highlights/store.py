@@ -18,6 +18,10 @@ class AnalysisStore:
     def __init__(self, path: Path) -> None:
         self.path = path
         self.connection = sqlite3.connect(path)
+        self._recovery_cache = None
+        self._recovery_cache_changes = -1
+        self.recovery_cache_hits = 0
+        self.recovery_cache_misses = 0
         self.connection.row_factory = sqlite3.Row
         self._create_schema()
 
@@ -90,6 +94,15 @@ class AnalysisStore:
             );
             """
         )
+        columns = {row[1] for row in self.connection.execute("PRAGMA table_info(frames)")}
+        for name, definition in (
+            ("keeper_identity_status", "TEXT NOT NULL DEFAULT 'legacy'"),
+            ("keeper_identity_confidence", "REAL"),
+            ("keeper_identity_reason", "TEXT"),
+            ("keeper_logical_id", "INTEGER"),
+        ):
+            if name not in columns:
+                self.connection.execute(f"ALTER TABLE frames ADD COLUMN {name} {definition}")
         self.connection.commit()
 
     def close(self) -> None:
@@ -129,6 +142,29 @@ class AnalysisStore:
         rows = self.connection.execute("SELECT payload FROM candidates ORDER BY id").fetchall()
         return [Candidate(**json.loads(row[0])) for row in rows]
 
+    def cached_detection_frames(self):
+        from .models import Box
+        rows = self.connection.execute(
+            "SELECT f.frame_index,f.timestamp,f.detection_count,d.x1,d.y1,d.x2,d.y2,d.confidence,d.class_id,d.track_id "
+            "FROM frames f LEFT JOIN detections d ON d.frame_index=f.frame_index ORDER BY f.frame_index,d.id"
+        )
+        from itertools import groupby
+        for (index,timestamp,count), group in groupby(rows, lambda row: tuple(row[:3])):
+            boxes = [Box(*row[3:]) for row in group if row[3] is not None]
+            if len(boxes) != count:
+                raise ValueError(f"Incomplete cached detections at frame {index}")
+            yield index,timestamp,boxes
+
+    def update_cached_person_ids(self, frame_index, boxes):
+        rows = self.connection.execute(
+            "SELECT id FROM detections WHERE frame_index=? AND class_id=0 ORDER BY id",
+            (frame_index,)).fetchall()
+        people = [b for b in boxes if b.class_id == 0]
+        if len(rows) != len(people):
+            raise ValueError("Cached person count mismatch")
+        self.connection.executemany("UPDATE detections SET track_id=? WHERE id=?",
+                                    [(b.track_id, row[0]) for b, row in zip(people, rows)])
+
     def append_detections(self, rows: Iterable[tuple]) -> None:
         self.connection.executemany(
             "INSERT INTO detections(frame_index,timestamp,track_id,class_id,confidence,x1,y1,x2,y2) VALUES(?,?,?,?,?,?,?,?,?)",
@@ -138,12 +174,16 @@ class AnalysisStore:
 
     def append_frames(self, rows: Iterable[tuple]) -> None:
         self.connection.executemany(
-            """INSERT INTO frames(frame_index,timestamp,detection_count,person_count,ball_count,keeper_track_id)
-               VALUES(?,?,?,?,?,?) ON CONFLICT(frame_index) DO UPDATE SET
+            """INSERT INTO frames(frame_index,timestamp,detection_count,person_count,ball_count,keeper_track_id,keeper_identity_status,keeper_identity_confidence,keeper_identity_reason,keeper_logical_id)
+               VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(frame_index) DO UPDATE SET
                timestamp=excluded.timestamp,detection_count=excluded.detection_count,
                person_count=excluded.person_count,ball_count=excluded.ball_count,
-               keeper_track_id=excluded.keeper_track_id""",
-            rows,
+               keeper_track_id=excluded.keeper_track_id,
+               keeper_identity_status=excluded.keeper_identity_status,
+               keeper_identity_confidence=excluded.keeper_identity_confidence,
+               keeper_identity_reason=excluded.keeper_identity_reason,
+               keeper_logical_id=excluded.keeper_logical_id""",
+            (tuple(row) + ('legacy', None, None, None) if len(row) == 6 else row for row in rows),
         )
         self.connection.commit()
 
@@ -171,7 +211,7 @@ class AnalysisStore:
             cursor = self.connection.execute(
                 """
                 UPDATE frames
-                   SET keeper_track_id=?
+                   SET keeper_track_id=?, keeper_identity_status='backfilled'
                  WHERE timestamp <= ?
                    AND keeper_track_id IS NULL
                    AND EXISTS (
@@ -185,8 +225,31 @@ class AnalysisStore:
             )
         return max(0, int(cursor.rowcount or 0))
 
+    def ball_box_at(self, timestamp: float, minimum_confidence: float = .25):
+        row = self.connection.execute(
+            """SELECT x1,y1,x2,y2 FROM detections WHERE class_id=32 AND confidence >= ?
+               AND timestamp BETWEEN ? AND ? ORDER BY ABS(timestamp-?), confidence DESC LIMIT 1""",
+            (minimum_confidence, timestamp-0.10, timestamp+0.10, timestamp),
+        ).fetchone()
+        return tuple(row) if row else None
+
+    def keeper_box_at(self, timestamp: float):
+        row = self.connection.execute(
+            """SELECT d.x1,d.y1,d.x2,d.y2 FROM frames f
+               JOIN detections d ON d.frame_index=f.frame_index AND d.track_id=f.keeper_track_id AND d.class_id=0
+               WHERE f.timestamp BETWEEN ? AND ? AND f.keeper_identity_status IN ('confirmed','legacy')
+               ORDER BY ABS(f.timestamp-?), d.confidence DESC LIMIT 1""",
+            (timestamp-0.15, timestamp+0.15, timestamp),
+        ).fetchone()
+        return tuple(row) if row else None
+
     def recovery_observations(self) -> list[dict[str, Any]]:
-        """Return per-frame keeper/ball geometry for the generic missed-action pass."""
+        """Cache the observation snapshot until SQLite reports a write."""
+        changes = self.connection.total_changes
+        if self._recovery_cache is not None and self._recovery_cache_changes == changes:
+            self.recovery_cache_hits += 1
+            return [dict(row) for row in self._recovery_cache]
+        self.recovery_cache_misses += 1
         rows = self.connection.execute(
             """
             SELECT f.frame_index, f.timestamp, f.keeper_track_id,
@@ -195,14 +258,17 @@ class AnalysisStore:
             FROM frames f
             JOIN detections k ON k.frame_index=f.frame_index AND k.class_id=0 AND k.track_id=f.keeper_track_id
             JOIN detections b ON b.frame_index=f.frame_index AND b.class_id=32
+            WHERE f.keeper_identity_status IN ('confirmed','legacy')
             ORDER BY f.timestamp, b.confidence DESC
             """
         ).fetchall()
-        return [dict(row) for row in rows]
+        self._recovery_cache = [dict(row) for row in rows]
+        self._recovery_cache_changes = changes
+        return [dict(row) for row in self._recovery_cache]
 
     def keeper_identity_timeline(self) -> list[dict[str, Any]]:
         rows = self.connection.execute(
-            "SELECT frame_index,timestamp,keeper_track_id,person_count,ball_count FROM frames ORDER BY timestamp"
+            "SELECT frame_index,timestamp,keeper_track_id,person_count,ball_count,keeper_identity_status,keeper_identity_confidence,keeper_identity_reason,keeper_logical_id FROM frames ORDER BY timestamp"
         ).fetchall()
         return [dict(row) for row in rows]
 

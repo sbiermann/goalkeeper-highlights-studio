@@ -1,3 +1,82 @@
+## v0.16.25 - P2.1/P2.2
+
+- Cache recovery observations between database writes with defensive copies.
+- Periodic Qwen allocator cleanup and explicit tensor reference release; retain frame budget and review rules.
+- Record extraction, cleanup, planning and cache metrics.
+- Add action review audit with boundary flags and both normalized visual passes.
+
+## v0.16.24 - P1.4–P1.6
+
+- Prioritize action boundaries and contact-near frames.
+- Validate actual image indices, boolean types, numeric ranges and semantic consistency; retry malformed/unknown evidence.
+- Require corroboration for direct high routing and visual rescue; protect strong rejection reasons and allow corroborated borderline review.
+
+## v0.16.23 - P1.1–P1.3
+
+- Mask recovery by action cores rather than padded clips; reject motion estimates across observation gaps or track changes.
+- Localize recovery triggers using close dynamic evidence instead of search-window starts.
+- Plan accepted action windows with category-specific context and evidence-linked continuation, bounded by source and next accepted trigger.
+- Preserve existing rules for distribution, corners and unlocalized recovery.
+
+## v0.16.22 - P0.3/P0.4
+
+- Separate visual review windows from export boundaries; include detected action core and trigger within source limits.
+- Retry context no longer mutates export boundaries.
+- Enforce trigger containment after final clip refinement and source clamping, with diagnostics.
+- Rebuild stale clips after retracking.
+
+### P0.2 follow-up
+
+- Require independent agreement of all three clothing regions for manual-anchor tracking and reuse; no compensation by location or track ID.
+- Conservative geometric visibility gate; brief existing-track grace without reference updates, no new track confirmation on unknown visibility.
+
+## v0.16.21 - manual goalkeeper anchor
+
+- Add manual-first selection on the first frame containing detected people, with automatic modes retained.
+- Persist recording-scoped torso, shorts and socks colour histograms outside the analysis output; reuse only on a clear appearance match.
+- Keep the original anchor immutable during adaptive tracking; allow explicit reselection.
+- Leave event classification and clip boundaries unchanged.
+
+## v0.16.19 - split debug archives
+
+- Separate diagnostics, tracking database and independently extractable image archives (20 MB target).
+- Apply split export to both analysis and debug-export.
+
+## 0.16.20
+
+- Separate keeper identity and multipart appearance profiles with protected reference and identity provenance.
+- Improve observed ball continuity, visual review and defensive corner proposals.
+- Require corroborated release evidence and adapt isolated clip boundaries.
+- Add cached detection replay via `--retrack-only` with database backup and timeline validation.
+- Unit tests: 328 passed on Windows; end-to-end video validation pending.
+
+## v0.16.18 - compact debug export
+
+- Save debug image copies as JPEG without changing inference images.
+- Repackage existing diagnostics with debug-export --compact, without rerunning analysis.
+- Preserve original files and exclude video and nested archives.
+
+## v0.16.17 - inspectable visual inputs
+
+- Action-centered sampling, numbered debug images, aspect-preserving keeper crops and ball hypotheses.
+- Conservative normalization of visual evidence and visible Qwen progress.
+- Exclude nested ZIP archives from diagnostics.
+- Full match validation pending.
+
+## v0.16.15 - cached visual review and bounded inference
+
+- Add --reclassify-only to reuse cached candidates and regenerate exports.
+- Bound visual frame count and image tokens; release first-pass tensors before retry.
+- Distinguish weak continuation markers from corroborated continuation for compact windows.
+- Add regression tests; full video and GPU validation pending.
+
+## v0.16.14 - general event review and compact action windows
+
+- Route uncertain recovery and sweep candidates to optional visual review, including previously rejected candidates.
+- Allow visually confirmed defending corners without goalkeeper contact when Qwen is enabled.
+- Trim excess context around isolated observed actions while preserving merged phases and possession.
+- No recording-specific overrides. Real-match validation pending.
+
 ## v0.16.13 - remove recording-specific review overrides
 
 - Remove the recording-specific review-feedback hook and hardcoded per-event accept/reject and trim overrides introduced in v0.16.11 and v0.16.12.

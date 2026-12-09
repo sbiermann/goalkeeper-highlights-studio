@@ -30,6 +30,7 @@ def test_recovery_distribution_continuation_success():
         action_start=340.0, action_end=342.0,
         accepted=True,
         category="distribution",
+        ball_confidence=0.8,
         departure_speed=0.7,
         keeper_label="Keeper #1",
         min_normalized_distance=0.1,
@@ -95,6 +96,7 @@ def test_recovery_distribution_rejected_absorption():
         action_start=115.0, action_end=116.0,
         accepted=False, # REJECTED
         category="distribution",
+        ball_confidence=0.8,
         departure_speed=0.6,
         keeper_label="Keeper #1",
         min_normalized_distance=0.1,
@@ -183,11 +185,13 @@ def test_recovery_distribution_clamped():
     
     c2 = Candidate(
         candidate_id="dist-late",
+            contact_frames=5,
         start=150.0, end=160.0,
         trigger_time=155.0,
         action_start=155.0, action_end=156.0,
         accepted=True,
         category="distribution",
+        ball_confidence=0.8,
         departure_speed=0.6,
         keeper_label="Keeper #1",
         min_normalized_distance=0.1,
@@ -200,6 +204,7 @@ def test_recovery_distribution_clamped():
         "seconds_after": 4.0,
         "recovery_distribution_continuation_enabled": True,
         "recovery_distribution_search_seconds": 60.0,
+            "recovery_distribution_max_gap_seconds": 60.0,
         "recovery_distribution_safety_tail_seconds": 10.0,
         "continuation_gap_seconds": 12.0, # This prevents normal chaining
         "interaction_validation": {"enabled": False}

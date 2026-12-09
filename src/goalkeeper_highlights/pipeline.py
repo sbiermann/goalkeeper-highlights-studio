@@ -8,7 +8,10 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Callable
 
-from .classification import classify
+from .models import Candidate
+from .action_windows import prepare_review_window, enforce_export_window
+from .action_localization import ActionEvidence, plan_action_clips
+from .classification import classify, refine_compact_windows
 from .detection import clamp_clip_windows_to_sources, detect
 from .diagnostics import create_debug_package
 from .profiling import PerformanceProfiler
@@ -30,6 +33,15 @@ def run(
     progress_callback: ProgressCallback | None = None,
     analysis_duration_seconds: float | None = None,
 ) -> dict[str, object]:
+    reclassify = bool(config.get("runtime", {}).get("reclassify_only", False))
+    retrack = bool(config.get("runtime", {}).get("retrack_only", False))
+    if retrack and reclassify:
+        raise ValueError("Choose only one cache mode")
+    if (reclassify or retrack) and overwrite:
+        raise ValueError("--reclassify-only cannot be combined with --overwrite")
+    if (reclassify or retrack) and not (output / "analysis.sqlite3").is_file():
+        raise ValueError("No existing analysis database")
+    previous_manifest = json.loads((output / "source_manifest.json").read_text(encoding="utf-8")) if (reclassify or retrack) else None
     verbose = bool(config.get("runtime", {}).get("verbose_console", False))
     set_verbose(verbose)
     require_tool(ffmpeg)
@@ -54,6 +66,9 @@ def run(
     total_started = time.perf_counter()
     try:
         source_manifest = prepare_source_timeline(source, output, ffmpeg, ffprobe, overwrite, progress_callback)
+        if (reclassify or retrack) and previous_manifest != source_manifest.as_dict():
+            (output / "source_manifest.json").write_text(json.dumps(previous_manifest, indent=2), encoding="utf-8")
+            raise ValueError("Source timeline differs from cached analysis")
         analysis_video = source_manifest
         duration = source_manifest.total_duration_seconds
         if analysis_duration_seconds is not None:
@@ -62,7 +77,37 @@ def run(
             print(f"Source: {source}\nFiles: {len(source_manifest.files)}\nDuration: {duration/60:.1f} minutes")
         detection_started = time.perf_counter()
         candidates = store.load_candidates() if config["runtime"]["resume"] and store.get_state("detection_complete", False) else []
-        if candidates:
+        if retrack:
+            import sqlite3
+            from contextlib import closing
+            backup_path = output / "analysis.before-retrack.sqlite3"
+            if not store.get_state("detection_complete", False):
+                if not backup_path.is_file():
+                    raise ValueError("Cached detection is incomplete and no replay backup exists")
+                with closing(sqlite3.connect(backup_path)) as backup:
+                    backup.backup(store.connection)
+                if not store.get_state("detection_complete", False):
+                    raise ValueError("Replay backup is incomplete")
+            with closing(sqlite3.connect(backup_path)) as backup:
+                store.connection.backup(backup)
+            store.set_state("detection_complete", False)
+            candidates = detect(analysis_video, duration, config, store=store, progress_callback=progress_callback, profiler=profiler)
+            store.replace_candidates(candidates)
+            store.set_state("preclassification_candidates", [c.as_dict() for c in candidates])
+            store.set_state("detection_complete", True)
+        elif reclassify:
+            if not store.get_state("detection_complete", False):
+                raise ValueError("Cached detection is incomplete")
+            snapshot = store.get_state("preclassification_candidates")
+            if snapshot is None:
+                # Legacy caches are usable only if no visual classification was performed.
+                candidates = store.load_candidates()
+                if any(c.qwen_first_pass_called or c.qwen_raw for c in candidates):
+                    raise ValueError("Legacy cache already classified; run full analysis once")
+                snapshot = [c.as_dict() for c in candidates]
+                store.set_state("preclassification_candidates", snapshot)
+            candidates = [Candidate(**item) for item in snapshot]
+        elif candidates:
             if verbose:
                 print(f"Resume: using {len(candidates)} cached candidates.")
         else:
@@ -71,6 +116,7 @@ def run(
                 detection_progress = lambda value, message: progress_callback(0.04 + 0.91 * max(0.0, min(1.0, value)), message)
             candidates = detect(analysis_video, duration, config, store=store, progress_callback=detection_progress, profiler=profiler)
             store.replace_candidates(candidates)
+            store.set_state("preclassification_candidates", [c.as_dict() for c in candidates])
             store.set_state("detection_complete", True)
         timings["analysis_seconds"] = time.perf_counter() - detection_started
         timings["video_duration_seconds"] = duration
@@ -84,14 +130,35 @@ def run(
             progress_callback(0.96, "Klassifiziere Kandidaten")
         
         classification_started = time.perf_counter()
-        classification_stats = classify(analysis_video, candidates, config)
+        visual_debug = output / "debug" / "qwen_inputs"
+        if visual_debug.exists():
+            shutil.rmtree(visual_debug)
+        for candidate in candidates:
+            prepare_review_window(candidate, source_manifest, duration)
+        classification_stats = classify(
+            analysis_video, candidates, config,
+            keeper_lookup=store.keeper_box_at,
+            ball_lookup=lambda timestamp: store.ball_box_at(timestamp, minimum_confidence=float(config['keeper'].get('minimum_ball_confidence', .15))),
+            debug_dir=visual_debug if config.get("diagnostics", {}).get("enabled", True) else None,
+            progress_callback=(lambda i, n, msg: progress_callback(0.96 + 0.02*i/max(1,n), f"Qwen {i}/{n}: {msg}")) if progress_callback else None,
+        )
         timings["classification_seconds"] = time.perf_counter() - classification_started
         timings.update(classification_stats)
         
+        planning_started = time.perf_counter()
         clips_cfg = config["clips"]
+        refine_compact_windows(candidates, clips_cfg)
+        localization_cfg = clips_cfg.get('action_localization', {})
+        if localization_cfg.get('enabled', True):
+            plan_action_clips(candidates, ActionEvidence(store.recovery_observations(), localization_cfg), source_manifest, duration, localization_cfg)
         clamp_clip_windows_to_sources(candidates, source_manifest, clips_cfg)
+        for candidate in candidates:
+            enforce_export_window(candidate, source_manifest, duration, bool(clips_cfg.get('allow_cross_source_clips', False)))
         store.replace_candidates(candidates)
 
+        timings['clip_planning_seconds'] = time.perf_counter() - planning_started
+        timings['recovery_cache_hits'] = store.recovery_cache_hits
+        timings['recovery_cache_misses'] = store.recovery_cache_misses
         encoder = resolve_encoder(ffmpeg, clips_cfg) if str(clips_cfg.get("mode", "accurate")) != "fast" else "stream_copy"
         timings["encoder"] = encoder
         timings["clip_mode"] = str(clips_cfg.get("mode", "accurate"))
@@ -101,6 +168,11 @@ def run(
         rejected_dir = output / "rejected"
         export_rejected = bool(config.get("runtime", {}).get("export_rejected", True)) and not benchmark_mode
 
+        if reclassify or retrack:
+            for directory in (clips_dir, rejected_dir):
+                if directory.exists():
+                    shutil.rmtree(directory)
+            (output / "goalkeeper_highlights.mp4").unlink(missing_ok=True)
         jobs: list[tuple[Path, object]] = []
         accepted: list[Path] = []
         accepted_categories: list[str] = []
@@ -135,7 +207,7 @@ def run(
                     future.result()
                     completed_jobs += 1
                     if progress_callback:
-                        progress_callback(0.96 + 0.025 * completed_jobs / max(1, len(futures)), f"Erstelle Clips {completed_jobs}/{len(futures)}")
+                        progress_callback(0.98 + 0.009 * completed_jobs / max(1, len(futures)), f"Erstelle Clips {completed_jobs}/{len(futures)}")
         timings["clip_creation_seconds"] = time.perf_counter() - clip_started
 
         final = output / "goalkeeper_highlights.mp4"

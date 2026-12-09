@@ -17,6 +17,12 @@ yolo:
   half: false
 
 keeper:
+  # manual_first selects on the first frame with person detections; automatic modes remain available.
+  selection_mode: manual_first
+  force_manual_reselection: false
+  clothing_min_part_similarity: 0.55
+  clothing_minimum_height: 48
+  clothing_unknown_grace_seconds: 0.5
   # Version 0.13.10 keeps collecting evidence when a recording starts after a
   # break and the goalkeeper is temporarily far away from the goal.
   automatic_initial_detection: true
@@ -104,6 +110,19 @@ keeper:
   # similarity to the initially selected shirt 10%.
 
 clips:
+  action_localization:
+    enabled: true
+    minimum_ball_confidence: 0.28
+    maximum_contact_distance: 0.45
+    minimum_keeper_motion: 0.15
+    minimum_ball_motion: 0.4
+    maximum_observation_gap: 0.5
+    minimum_evidence_frames: 2
+    activity_gap_seconds: 1.0
+    continuation_search_seconds: 6.0
+    pre_seconds: 5.0
+    post_seconds: 5.0
+    save_post_seconds: 6.0
   # 0.13 plans clip boundaries from the observed beginning and end of the
   # goalkeeper action. These values are context margins, not fixed windows
   # around the trigger frame.
@@ -291,6 +310,7 @@ highlights_complete:
     font_size: 72
 
 qwen:
+  cleanup_interval: 8
   enabled: false
   model: Qwen/Qwen2.5-VL-3B-Instruct
   frames_per_candidate: 8
@@ -302,6 +322,7 @@ qwen:
     enabled: true
     high_threshold: 0.85
     low_threshold: 0.15
+    review_borderline_rejections: true
     retry_enabled: true
     retry_min_confidence: 0.40
     retry_max_confidence: 0.70

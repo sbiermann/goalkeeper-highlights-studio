@@ -92,6 +92,8 @@ def create_debug_package(output: Path, candidates: list[Candidate], timings: dic
     debug_dir.mkdir(parents=True, exist_ok=True)
     records = [_candidate_record(i, c) for i, c in enumerate(candidates, 1)]
     (debug_dir / "final_candidates.json").write_text(json.dumps(records, indent=2, ensure_ascii=False), encoding="utf-8")
+    audit = build_action_audit(candidates)
+    (debug_dir / 'action_review_audit.json').write_text(json.dumps(audit, indent=2, ensure_ascii=False), encoding='utf-8')
     # Compatibility name retained for existing review scripts.
     (debug_dir / "all_candidates.json").write_text(json.dumps(records, indent=2, ensure_ascii=False), encoding="utf-8")
 
@@ -138,6 +140,8 @@ def create_debug_package(output: Path, candidates: list[Candidate], timings: dic
     (debug_dir / "extended_recovery_analysis.json").write_text(json.dumps(extended, indent=2, ensure_ascii=False), encoding="utf-8")
 
     # V16.0.2: decision-boundary trace, not just final persisted keeper track.
+    health = get_state("keeper_identity_health", {}) or {}
+    (debug_dir / "keeper_identity_health.json").write_text(json.dumps(health, indent=2, ensure_ascii=False), encoding="utf-8")
     identity_trace = get_state("keeper_identity_trace", []) or []
     (debug_dir / "keeper_identity_decision_trace.json").write_text(
         json.dumps(identity_trace, indent=2, ensure_ascii=False), encoding="utf-8"
@@ -158,7 +162,9 @@ def create_debug_package(output: Path, candidates: list[Candidate], timings: dic
 
     timeline = store.keeper_identity_timeline() if hasattr(store, "keeper_identity_timeline") else []
     with (debug_dir / "keeper_identity_timeline.csv").open("w", newline="", encoding="utf-8-sig") as handle:
-        fields = ["frame_index", "timestamp", "keeper_track_id", "person_count", "ball_count"]
+        fields = ["frame_index", "timestamp", "keeper_track_id", "person_count", "ball_count",
+                  "keeper_identity_status", "keeper_identity_confidence",
+                  "keeper_identity_reason", "keeper_logical_id"]
         writer = csv.DictWriter(handle, fieldnames=fields)
         writer.writeheader(); writer.writerows(timeline)
     reid_events = []
@@ -215,11 +221,158 @@ to detection, keeper identity, recovery, merge, routing or final classification.
     (debug_dir / "README_DEBUG.md").write_text(readme, encoding="utf-8")
 
     store.checkpoint()
-    archive = output / f"goalkeeper_highlights_debug_v{__version__}.zip"
-    excluded_suffixes = {".mp4", ".mov", ".mkv", ".avi", ".m4v", ".webm"}
-    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-        for path in sorted(output.rglob("*")):
-            if not path.is_file() or path == archive or path.suffix.lower() in excluded_suffixes:
-                continue
-            zf.write(path, path.relative_to(output))
+    return export_split_debug_archives(output, compact=True)[0]
+
+
+def export_debug_archive(output: Path, *, compact: bool = True, archive_name: str | None = None, progress=None) -> Path:
+    """Package existing diagnostics without running detection or inference."""
+    from io import BytesIO
+    from PIL import Image
+
+    if not (output / "debug").is_dir():
+        raise ValueError(f"No existing debug directory: {output}")
+    archive = output / (archive_name or f"goalkeeper_highlights_debug_v{__version__}_compact.zip")
+    temporary = archive.with_suffix(".zip.tmp")
+    excluded = {".zip", ".mp4", ".mov", ".mkv", ".avi", ".m4v", ".webm", ".tmp"}
+    paths = [p for p in sorted(output.rglob("*")) if p.is_file() and p.suffix.lower() not in excluded]
+    try:
+        with zipfile.ZipFile(temporary, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+            for index, path in enumerate(paths, 1):
+                relative = path.relative_to(output)
+                if compact and relative.parts[:2] == ("debug", "qwen_inputs") and path.suffix.lower() == ".png":
+                    target = relative.with_suffix(".jpg")
+                    if not (output / target).exists():
+                        with Image.open(path) as image:
+                            buffer = BytesIO()
+                            image.convert("RGB").save(buffer, format="JPEG", quality=88, optimize=True, subsampling=0)
+                        zf.writestr(target.as_posix(), buffer.getvalue())
+                else:
+                    zf.write(path, relative.as_posix())
+                if progress:
+                    progress(index, len(paths))
+        temporary.replace(archive)
+    finally:
+        temporary.unlink(missing_ok=True)
     return archive
+
+
+def export_split_debug_archives(output: Path, *, compact: bool = True, max_image_bytes: int = 20_000_000, progress=None) -> list[Path]:
+    """Export independent archives; keep database and sidecars together."""
+    from io import BytesIO
+    from PIL import Image
+    from tempfile import TemporaryDirectory
+
+    if not (output / "debug").is_dir():
+        raise ValueError(f"No existing debug directory: {output}")
+    if max_image_bytes < 1024:
+        raise ValueError("Image archive limit must be at least 1024 bytes")
+    excluded = {".zip", ".mp4", ".mov", ".mkv", ".avi", ".m4v", ".webm", ".tmp"}
+    paths = [p for p in sorted(output.rglob("*")) if p.is_file() and p.suffix.lower() not in excluded]
+    prefix = f"goalkeeper_highlights_debug_v{__version__}"
+    groups = {"diagnostics": [], "tracking": [], "images": []}
+    for path in paths:
+        rel = path.relative_to(output)
+        if rel.parts[:2] == ("debug", "qwen_inputs"):
+            groups["images"].append(path)
+        elif path.name.endswith((".sqlite3", ".sqlite3-wal", ".sqlite3-shm", ".db", ".db-wal", ".db-shm", ".sqlite", ".sqlite-wal", ".sqlite-shm")):
+            groups["tracking"].append(path)
+        else:
+            groups["diagnostics"].append(path)
+    completed = 0
+    def tick():
+        nonlocal completed
+        completed += 1
+        if progress:
+            progress(completed, len(paths))
+    names = []
+    with TemporaryDirectory(prefix="keeper-debug-") as temp:
+        staging = Path(temp)
+        for group in ("diagnostics", "tracking"):
+            if not groups[group]:
+                continue
+            name = f"{prefix}_{group}.zip"
+            with zipfile.ZipFile(staging / name, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+                for path in groups[group]:
+                    zf.write(path, path.relative_to(output).as_posix())
+                    tick()
+            names.append(name)
+        part = 0
+        batch = []
+        size = 22
+        def flush():
+            nonlocal part, batch, size
+            if not batch:
+                return
+            part += 1
+            name = f"{prefix}_qwen_images_{part:03d}.zip"
+            with zipfile.ZipFile(staging / name, "w", compression=zipfile.ZIP_STORED) as zf:
+                for member, payload in batch:
+                    zf.writestr(member, payload)
+            names.append(name)
+            batch, size = [], 22
+        for path in groups["images"]:
+            rel = path.relative_to(output)
+            if compact and path.suffix.lower() == ".png":
+                rel = rel.with_suffix(".jpg")
+                if (output / rel).exists():
+                    tick()
+                    continue
+                with Image.open(path) as image:
+                    buffer = BytesIO()
+                    image.convert("RGB").save(buffer, format="JPEG", quality=88, optimize=True, subsampling=0)
+                    payload = buffer.getvalue()
+            else:
+                payload = path.read_bytes()
+            member = rel.as_posix()
+            entry_size = len(payload) + 76 + 2 * len(member.encode("utf-8"))
+            if batch and size + entry_size > max_image_bytes:
+                flush()
+            batch.append((member, payload))
+            size += entry_size
+            tick()
+        flush()
+        # Copy to the output filesystem before replacing existing archives.
+        import shutil
+        for name in names:
+            target = output / name
+            temporary = target.with_suffix(".zip.tmp")
+            try:
+                shutil.copyfile(staging / name, temporary)
+                temporary.replace(target)
+            finally:
+                temporary.unlink(missing_ok=True)
+        for old in output.glob(f"{prefix}_qwen_images_*.zip"):
+            if old.name not in names:
+                old.unlink()
+    return [output / name for name in names]
+
+
+
+def build_action_audit(candidates):
+    """Expose final decision and boundary invariants without changing candidates."""
+    records = []
+    for index, c in enumerate(candidates, 1):
+        s = c.score_breakdown
+        flags = []
+        if not c.start <= c.trigger_time <= c.end or c.end <= c.start:
+            flags.append("invalid_export_window")
+        if c.action_end and (c.action_start < c.start or c.action_end > c.end):
+            flags.append("action_outside_export")
+        if c.review_start is not None and c.review_end is not None and not c.review_start <= c.trigger_time <= c.review_end:
+            flags.append("trigger_outside_review")
+        if s.get("localization_evidence_missing"):
+            flags.append("localization_evidence_missing")
+        if s.get("visual_validation_errors"):
+            flags.append("invalid_visual_evidence")
+        records.append(dict(index=index, candidate_id=c.candidate_id, accepted=c.accepted,
+            category=c.category, rejection_reason=c.rejection_reason,
+            identity_confidence=c.identity_confidence, ball_confidence=c.ball_confidence,
+            trigger=c.trigger_time, action=[c.action_start,c.action_end],
+            review=[c.review_start,c.review_end], export=[c.start,c.end],
+            boundary_reason=c.clip_boundary_reason, flags=flags,
+            localization={k:v for k,v in s.items() if k.startswith(("localization_", "action_plan_", "action_continuation_", "trigger_window_"))},
+            visual={k:v for k,v in s.items() if k.startswith("visual_")},
+            routing=c.routing_category))
+    return {"candidate_count":len(records), "accepted_count":sum(r["accepted"] for r in records),
+            "flag_counts":{flag:sum(flag in r["flags"] for r in records) for flag in sorted({f for r in records for f in r["flags"]})},
+            "candidates":records}

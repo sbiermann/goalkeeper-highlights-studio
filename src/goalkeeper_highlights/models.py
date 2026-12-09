@@ -71,6 +71,10 @@ class Candidate:
     score_breakdown: dict[str, Any] = field(default_factory=dict)
     action_start: float = 0.0
     action_end: float = 0.0
+    review_start: Optional[float] = None
+    review_end: Optional[float] = None
+    review_source_start: Optional[float] = None
+    review_source_end: Optional[float] = None
     clip_boundary_reason: str = ""
     clip_end_reason: str = "timeout"
     merged_from: list[str] = field(default_factory=list)
