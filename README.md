@@ -260,3 +260,6 @@ Geplante Verbesserungen umfassen unter anderem:
 ---
 *Weitere Informationen finden Sie in den Dateien `AGENTS.md` (Entwicklerrichtlinien) und `CHANGELOG.md`.*
 
+
+
+Bei manuellem Referenzprofil müssen Trikot, Hose und Stutzen jeweils den Mindestwert `clothing_min_part_similarity` erreichen. Bei geometrisch unsicherer Sichtbarkeit wird kein neuer Track bestätigt; bestehende Tracks erhalten höchstens `clothing_unknown_grace_seconds` Nachsicht. Die Sichtbarkeitsprüfung ist geometrisch, keine Pose-Segmentierung.

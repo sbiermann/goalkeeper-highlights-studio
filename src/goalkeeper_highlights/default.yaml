@@ -20,6 +20,9 @@ keeper:
   # manual_first selects on the first frame with person detections; automatic modes remain available.
   selection_mode: manual_first
   force_manual_reselection: false
+  clothing_min_part_similarity: 0.55
+  clothing_minimum_height: 48
+  clothing_unknown_grace_seconds: 0.5
   # Version 0.13.10 keeps collecting evidence when a recording starts after a
   # break and the goalkeeper is temporarily far away from the goal.
   automatic_initial_detection: true

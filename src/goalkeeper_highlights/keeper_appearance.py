@@ -62,3 +62,26 @@ def _shirt_contrast(candidate: np.ndarray | None, peers: list[np.ndarray | None]
     return max(0.0, min(1.0, float(np.median(nearest)) / 0.70))
 
 
+
+
+def clothing_scores(reference: np.ndarray | None, current: np.ndarray | None) -> tuple[float, float, float]:
+    """Compare corresponding garments independently; no compensation across regions."""
+    if reference is None or current is None or reference.shape != (66, 1) or current.shape != (66, 1):
+        return (0., 0., 0.)
+    return tuple(_hist_similarity(reference[i:i+22], current[i:i+22]) for i in (0, 22, 44))
+
+
+def full_clothing_visible(frame: np.ndarray, box: Box, peers: list[Box], *, minimum_height: int = 48) -> bool:
+    """Conservative geometric proxy, not a pose/occlusion classifier."""
+    h, w = frame.shape[:2]
+    if box.height < minimum_height or box.width < 12 or box.x1 <= 1 or box.y1 <= 1 or box.x2 >= w-1 or box.y2 >= h-1:
+        return False
+    if not .18 <= box.width / max(box.height, 1.) <= .85:
+        return False
+    for peer in peers:
+        if peer is box:
+            continue
+        overlap = max(0., min(box.x2, peer.x2)-max(box.x1, peer.x1)) * max(0., min(box.y2, peer.y2)-max(box.y1, peer.y1))
+        if overlap / max(box.width * box.height, 1.) > .12:
+            return False
+    return True

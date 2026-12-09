@@ -22,7 +22,7 @@ from .profiling import PerformanceProfiler
 from .keeper_bootstrap import AutomaticGoalkeeperDetector
 from .keeper_identity import KeeperIdentity, KeeperMatch
 from .keeper_profile import profile_path, load_profile, save_profile, match_profile
-from .keeper_appearance import _appearance_histogram, _hist_similarity, _shirt_contrast
+from .keeper_appearance import _appearance_histogram, _hist_similarity, _shirt_contrast, full_clothing_visible
 
 # v0.13.11: Helper to detect controlled goalkeeper releases (punts, throws, rolls, passes)
 def detect_controlled_release(candidate: Candidate, items: list[Candidate], clips_cfg: dict[str, Any]) -> dict[str, Any]:
@@ -4420,7 +4420,7 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
                 selection_started = time.perf_counter()
                 reused_anchor = False
                 if manual_first and saved_anchor is not None:
-                    keeper = match_profile(decoded.image, persons, saved_anchor)
+                    keeper = match_profile(decoded.image, persons, saved_anchor, minimum=float(keeper_cfg.get('clothing_min_part_similarity', .55)), minimum_height=int(keeper_cfg.get('clothing_minimum_height', 48)))
                     reused_anchor = keeper is not None
                 if keeper is None:
                     keeper = select_keeper(decoded.image, persons)
@@ -4431,12 +4431,14 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
                 if keeper:
                     anchor = saved_anchor if reused_anchor else (
                         _appearance_histogram(decoded.image, keeper, include_socks=True) if manual_first else None)
-                    if manual_first and anchor is None:
-                        raise ValueError("Selected goalkeeper is too small for a reliable appearance profile")
+                    if manual_first and (anchor is None or not full_clothing_visible(decoded.image, keeper, persons, minimum_height=int(keeper_cfg.get('clothing_minimum_height', 48)))):
+                        interactive_done = False
+                        continue  # Retry on a subsequent frame rather than save an unreliable anchor.
                     if manual_first and not reused_anchor:
                         save_profile(anchor_path, anchor)
                     identity = KeeperIdentity(decoded.image, keeper, keeper_cfg, decoder.width, decoder.height, reference_profile=anchor)
                     identity.last_seen_timestamp = decoded.timestamp
+                    identity.last_clothing_confirmation = decoded.timestamp
                     identity_confidence = 1.0
                     identity_source = 'confirmed'
                     bootstrap_result = {"selected": True, "method": ("persisted_manual_profile" if reused_anchor else "manual_first" if manual_first else "interactive_fallback"), "keeper_label": "Keeper #1", "selected_track_id": keeper.track_id,

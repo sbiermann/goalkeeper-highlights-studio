@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 from .models import Box
-from .keeper_appearance import _appearance_histogram, _hist_similarity, _shirt_contrast
+from .keeper_appearance import _appearance_histogram, _hist_similarity, _shirt_contrast, clothing_scores, full_clothing_visible
 
 PERSON_CLASS = 0
 
@@ -46,6 +46,7 @@ class KeeperIdentity:
         self.reference_hist = reference_profile.copy() if reference_profile is not None else _appearance_histogram(frame, box)
         self.anchor_hist = self.reference_hist.copy() if self.reference_hist is not None else None
         self.last_seen_timestamp = 0.0
+        self.last_clothing_confirmation = 0.0
         self.source_reset_pending = False
         self.velocity = (0.0, 0.0)
         self.observation_timestamp = 0.0
@@ -109,6 +110,10 @@ class KeeperIdentity:
             continuity = self._continuity_score(box)
             reference = min(_hist_similarity(self.reference_hist, descriptors[index]),
                             _hist_similarity(self.anchor_hist, descriptors[index]))
+            clothing = clothing_scores(self.anchor_hist, descriptors[index]) if self.include_socks else (reference, reference, reference)
+            visible = not self.include_socks or full_clothing_visible(frame, box, persons, minimum_height=int(self.cfg.get("clothing_minimum_height", 48)))
+            if self.include_socks:
+                reference = min(clothing)
             w_contrast = float(self.cfg.get("reid_shirt_contrast_weight", 0.20))
             w_goal = float(self.cfg.get("reid_goal_area_weight", 0.25))
             w_continuity = float(self.cfg.get("reid_continuity_weight", 0.30))
@@ -118,7 +123,14 @@ class KeeperIdentity:
                 w_continuity *= .2
             weight_sum = max(0.001, w_contrast + w_goal + w_continuity + w_reference)
             score = (w_contrast*contrast + w_goal*goal_area + w_continuity*continuity + w_reference*reference) / weight_sum
+            if self.include_socks:
+                # Clothing is primary; location and motion only rank plausible matches.
+                score = .85 * reference + .15 * continuity
             scored.append((score, box, {
+                "trikot_similarity": clothing[0],
+                "hose_similarity": clothing[1],
+                "stutzen_similarity": clothing[2],
+                "clothing_visible": float(visible),
                 "shirt_contrast": contrast,
                 "goal_area": goal_area,
                 "continuity": continuity,
@@ -141,6 +153,22 @@ class KeeperIdentity:
              **{key: round(float(value), 5) for key, value in item[2].items()}}
             for item in scored[:3]
         ]
+        if self.include_socks:
+            threshold = float(self.cfg.get("clothing_min_part_similarity", .55))
+            eligible = [item for item in scored if item[2]["clothing_visible"] and item[2]["reference_colour"] >= threshold]
+            if not eligible:
+                # Unknown visibility may preserve the existing track briefly, never switch or learn.
+                existing = next((item for item in scored if self.track_id is not None and item[1].track_id == self.track_id), None)
+                self.pending_track_id, self.pending_count = None, 0
+                if (existing is not None and not existing[2]["clothing_visible"]
+                        and existing[2]["continuity"] >= .85
+                        and timestamp - self.last_clothing_confirmation <= float(self.cfg.get("clothing_unknown_grace_seconds", .5))):
+                    self._observe_position(existing[1], timestamp)
+                    self.last_match_reason = "clothing_unknown_existing_track"
+                    return KeeperMatch(existing[1], min(existing[0], .60), False)
+                self.last_match_reason = "clothing_mismatch_or_unknown"
+                return None
+            scored = eligible
         score, best, components = scored[0]
         exact = next((item for item in scored if self.track_id is not None and item[1].track_id == self.track_id), None)
         # Keep the exact track if it remains plausible and is not clearly beaten.
@@ -152,6 +180,7 @@ class KeeperIdentity:
                     and exact_components["reference_colour"] >= float(self.cfg.get("reid_existing_min_reference_similarity", 0.50))
                     and score-exact_score < margin):
                 self._observe_position(exact_box, timestamp)
+                self.last_clothing_confirmation = timestamp
                 current = self._descriptor(frame, exact_box)
                 if (current is not None and exact_box.confidence >= 0.55
                         and exact_components['reference_colour'] >= 0.80 and exact_components['continuity'] >= 0.80):
@@ -246,6 +275,7 @@ class KeeperIdentity:
             old_track = self.track_id
             self.track_id = best.track_id
             self._observe_position(best, timestamp)
+            self.last_clothing_confirmation = timestamp
             self.last_switch_timestamp = timestamp
             # V16.0.4: the appearance reference must follow a *confirmed* handover.
             # Otherwise it stays tied to the initial camera view, and genuine
@@ -287,6 +317,7 @@ class KeeperIdentity:
         """Reset source-local tracking continuity while keeping semantic identity."""
         self.track_id = None
         self.source_reset_pending = True
+        self.last_clothing_confirmation = -999.0
         self.velocity = (0.0, 0.0)
         self.last_box = Box(0.0, 0.0, float(self.width), float(self.height), 1.0, PERSON_CLASS, None)
         self.pending_track_id = None

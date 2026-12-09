@@ -1,3 +1,8 @@
+### P0.2 follow-up
+
+- Require independent agreement of all three clothing regions for manual-anchor tracking and reuse; no compensation by location or track ID.
+- Conservative geometric visibility gate; brief existing-track grace without reference updates, no new track confirmation on unknown visibility.
+
 ## v0.16.21 - manual goalkeeper anchor
 
 - Add manual-first selection on the first frame containing detected people, with automatic modes retained.

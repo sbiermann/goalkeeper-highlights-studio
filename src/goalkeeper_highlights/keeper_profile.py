@@ -8,7 +8,7 @@ import tempfile
 
 import numpy as np
 
-from .keeper_appearance import _appearance_histogram, _hist_similarity
+from .keeper_appearance import _appearance_histogram, clothing_scores, full_clothing_visible
 
 
 def profile_path(video, store):
@@ -59,10 +59,10 @@ def save_profile(path, hist):
         temp.unlink(missing_ok=True)
 
 
-def match_profile(frame, persons, hist, minimum=.80, margin=.10):
+def match_profile(frame, persons, hist, minimum=.55, margin=.10, minimum_height=48):
     ranked = sorted(
-        [(_hist_similarity(hist, _appearance_histogram(frame, box, include_socks=True)), box)
-         for box in persons], key=lambda item: item[0], reverse=True)
+        [(min(clothing_scores(hist, _appearance_histogram(frame, box, include_socks=True))), box)
+         for box in persons if full_clothing_visible(frame, box, persons, minimum_height=minimum_height)], key=lambda item: item[0], reverse=True)
     if not ranked or ranked[0][0] < minimum:
         return None
     if len(ranked) > 1 and ranked[0][0] - ranked[1][0] < margin:
