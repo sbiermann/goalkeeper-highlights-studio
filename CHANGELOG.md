@@ -1,3 +1,9 @@
+## v0.16.24 - P1.4–P1.6
+
+- Prioritize action boundaries and contact-near frames.
+- Validate actual image indices, boolean types, numeric ranges and semantic consistency; retry malformed/unknown evidence.
+- Require corroboration for direct high routing and visual rescue; protect strong rejection reasons and allow corroborated borderline review.
+
 ## v0.16.23 - P1.1–P1.3
 
 - Mask recovery by action cores rather than padded clips; reject motion estimates across observation gaps or track changes.

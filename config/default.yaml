@@ -321,6 +321,7 @@ qwen:
     enabled: true
     high_threshold: 0.85
     low_threshold: 0.15
+    review_borderline_rejections: true
     retry_enabled: true
     retry_min_confidence: 0.40
     retry_max_confidence: 0.70

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import gc
+import math
 import json
 import re
 import time
@@ -26,8 +27,9 @@ def review_timestamps(candidate: Candidate, count: int) -> list[float]:
     action_start = clamp(candidate.action_start if candidate.action_start is not None else center)
     action_end = clamp(candidate.action_end if candidate.action_end is not None else center)
     values = {start, end, center}
-    priorities = [center-.6, center+.6, action_start, action_end,
-                  center-1.5, center+1.5, (action_start+center)/2,
+    # Reserve both action boundaries before spending the budget on contact detail.
+    priorities = [action_start, action_end, center-.35, center+.35,
+                  center-1.0, center+1.0, (action_start+center)/2,
                   (action_end+center)/2]
     for t in priorities:
         if len(values) >= count:
@@ -122,7 +124,11 @@ def needs_visual_review(candidate: Candidate, config: dict) -> bool:
     cfg = config.get("qwen", {}).get("routing", {})
     if candidate.category == "defending_corner_proposal" and not candidate.continuation_absorbed:
         return True
-    if not cfg.get("review_uncertain_events", False) or candidate.continuation_absorbed:
+    if candidate.continuation_absorbed:
+        return False
+    if cfg.get('review_borderline_rejections', True) and not candidate.accepted and candidate.rejection_reason in {'insufficient_recovery_interaction_score', 'event_score_below_category_threshold', 'insufficient_interaction_dynamics'}:
+        return (candidate.identity_confidence >= .6 and candidate.ball_confidence >= .25 and candidate.contact_frames >= 2 and (candidate.score_breakdown.get('localization_evidence_frames', 0) >= 2 or max(candidate.departure_speed, candidate.direction_change, candidate.possession_duration, candidate.keeper_motion) >= .15))
+    if not cfg.get("review_uncertain_events", False):
         return False
     if candidate.recovery_candidate:
         return candidate.event_score >= float(cfg.get("review_recovery_min_score", 0.25))
@@ -186,7 +192,7 @@ def calculate_routing(candidate: Candidate, config: dict) -> None:
 
     candidate.routing_score = max(0.0, min(1.0, score))
     
-    if candidate.routing_score >= cfg.get("high_threshold", 0.85):
+    if candidate.routing_score >= cfg.get("high_threshold", 0.85) and candidate.accepted and tracking_corroborates(candidate):
         candidate.routing_category = "HIGH"
     elif candidate.routing_score <= cfg.get("low_threshold", 0.15):
         candidate.routing_category = "LOW"
@@ -325,7 +331,7 @@ def classify(video, candidates: list[Candidate], config: dict, keeper_lookup=Non
             with torch.inference_mode():
                 generated = model.generate(**inputs, max_new_tokens=200, do_sample=False)
             raw = processor.batch_decode(generated[:, inputs["input_ids"].shape[1]:], skip_special_tokens=True)[0]
-            data = normalize_visual_evidence(parse_json(raw), len(images))
+            data = decode_visual_response(raw, len(images))
             contact, corner = parse_visual_evidence(data)
             qwen_confidence = max(0.0, min(1.0, float(data.get("confidence", 0.0))))
             qwen_quality = max(0.0, min(1.0, float(data.get("quality_score", qwen_confidence))))
@@ -340,10 +346,10 @@ def classify(video, candidates: list[Candidate], config: dict, keeper_lookup=Non
             # Check if retry is needed
             retry_cfg = cfg.get("routing", {})
             uncertain = should_retry_qwen(
-                confidence=qwen_confidence, contact=contact, parse_failed=False, candidate=candidate, config=config
+                confidence=qwen_confidence, contact=contact, parse_failed=bool(data.get('validation_errors')), candidate=candidate, config=config
             )
 
-            if uncertain and data.get("evidence") != "unknown":
+            if uncertain or (data.get("evidence") == "unknown" and retry_cfg.get("retry_enabled", True) and candidate.qwen_retry_count == 0 and (candidate.recovery_candidate or candidate.accepted)):
                 if progress_callback:
                     progress_callback(index, len(candidates), "zweite Prüfung")
                 candidate.qwen_retry_count += 1
@@ -385,8 +391,16 @@ def classify(video, candidates: list[Candidate], config: dict, keeper_lookup=Non
                         retry_inputs = {key: value.to(device) if hasattr(value, "to") else value for key, value in retry_inputs.items()}
                         with torch.inference_mode():
                             retry_generated = model.generate(**retry_inputs, max_new_tokens=200, do_sample=False)
-                        raw = processor.batch_decode(retry_generated[:, retry_inputs["input_ids"].shape[1]:], skip_special_tokens=True)[0]
-                        data = normalize_visual_evidence(parse_json(raw), len(retry_images))
+                        retry_raw = processor.batch_decode(retry_generated[:, retry_inputs["input_ids"].shape[1]:], skip_special_tokens=True)[0]
+                        retry_data = decode_visual_response(retry_raw, len(retry_images))
+                        candidate.score_breakdown["visual_retry_validation_errors"] = retry_data.get("validation_errors", [])
+                        if data.get("evidence") == "unknown" or (retry_data.get("evidence") != "unknown" and retry_data["confidence"] >= data["confidence"]):
+                            if data.get("evidence") != "unknown" and retry_data.get("evidence") != data.get("evidence"):
+                                data = decode_visual_response("", len(retry_images))
+                                data["validation_errors"] = ["conflicting_passes"]
+                            else:
+                                data = retry_data
+                            raw = retry_raw
                         contact, corner = parse_visual_evidence(data)
                         qwen_confidence = max(0.0, min(1.0, float(data.get("confidence", 0.0))))
                         qwen_quality = max(0.0, min(1.0, float(data.get("quality_score", qwen_confidence))))
@@ -406,6 +420,7 @@ def classify(video, candidates: list[Candidate], config: dict, keeper_lookup=Non
             repeated = signature in seen_responses
             seen_responses.add(signature)
             candidate.score_breakdown["visual_repeated_response"] = float(repeated)
+            candidate.score_breakdown["visual_validation_errors"] = data.get("validation_errors", [])
             apply_visual_decision(candidate, data, cfg, repeated=repeated)
             if progress_callback:
                 progress_callback(index, len(candidates), f"review complete ({candidate.qwen_first_pass_seconds:.1f}s)")
@@ -470,34 +485,40 @@ def refine_compact_windows(candidates: list[Candidate], clips_cfg: dict) -> None
             c.score_breakdown["compact_window_reason"] = "trimmed"
 
 
+def tracking_corroborates(candidate: Candidate) -> bool:
+    return (
+        candidate.identity_confidence >= .6
+        and candidate.ball_confidence >= .25
+        and candidate.contact_frames >= 2
+        and candidate.min_normalized_distance <= .55
+        and (candidate.departure_speed >= .15 or candidate.direction_change >= .15
+             or candidate.possession_duration >= .5)
+    )
+
+
 def apply_visual_decision(candidate: Candidate, data: dict, cfg: dict, *, repeated: bool = False) -> None:
-    """Visual evidence is advisory unless independently corroborated."""
-    evidence = data.get("evidence")
-    frames = data.get("evidence_frames")
-    valid_frames = isinstance(frames, list) and bool(frames) and all(type(n) is int and 1 <= n <= int(cfg.get("max_review_frames", 8)) for n in frames)
-    confidence = float(data.get("confidence", 0))
+    """Only consistent, corroborated visual evidence can change a decision."""
+    data = normalize_visual_evidence(data, int(data.get("review_frame_count", cfg.get("max_review_frames", 8))))
+    evidence = data["evidence"]
+    frames = data["evidence_frames"]
+    confidence = data["confidence"]
     reason = "visual_uncertain_preserve"
-    if not repeated and valid_frames and confidence >= float(cfg.get("minimum_confidence", 0.55)):
-        contact, corner = parse_visual_evidence(data)
-        corroborated = (
-            candidate.identity_confidence >= 0.6
-            and candidate.ball_confidence >= 0.25
-            and candidate.contact_frames >= 2
-            and (candidate.departure_speed >= 0.15 or candidate.direction_change >= 0.15 or candidate.possession_duration >= 0.5)
-        )
-        if contact and evidence == "visible_contact" and corroborated:
+    corroborated = tracking_corroborates(candidate)
+    protected = candidate.rejection_reason in {"implausible_static_long_contact", "irrelevant_outside_box_restart", "unverified_distant_diving_save"}
+    if not repeated and evidence != "unknown" and confidence >= float(cfg.get("minimum_confidence", .55)):
+        if evidence == "visible_contact" and corroborated and not protected:
             candidate.accepted = True
             candidate.rejection_reason = ""
             reason = "visual_contact_corroborated"
-        elif corner and evidence == "visible_corner" and cfg.get("allow_defending_corners", False):
-            if candidate.score_breakdown.get("defensive_corner_geometry") == 1.0 and candidate.identity_confidence >= .6 and len(set(frames)) >= 2:
+        elif evidence == "visible_corner" and cfg.get("allow_defending_corners", False):
+            if candidate.score_breakdown.get("defensive_corner_geometry") == 1.0 and candidate.identity_confidence >= .6 and len(set(frames)) >= 2 and not protected:
                 candidate.accepted = True
                 candidate.category = "corner_kick"
                 candidate.rejection_reason = ""
                 reason = "visual_corner_corroborated"
             else:
                 reason = "visual_corner_unverified"
-        elif data.get("goalkeeper_contact") is False and evidence == "visible_no_contact" and not corroborated and candidate.category == "sweep_or_one_on_one":
+        elif evidence == "visible_no_contact" and not corroborated and len(set(frames)) >= 2:
             candidate.accepted = False
             candidate.rejection_reason = "visual_no_contact_weak_tracking"
             reason = candidate.rejection_reason
@@ -506,22 +527,46 @@ def apply_visual_decision(candidate: Candidate, data: dict, cfg: dict, *, repeat
 
 def normalize_visual_evidence(data: dict, frame_count: int) -> dict:
     result = dict(data)
+    errors = list(result.get("validation_errors", []))
     allowed = {"visible_contact", "visible_corner", "visible_no_contact", "unknown"}
     evidence = result.get("evidence")
     if isinstance(evidence, dict):
         positive = [key for key in allowed if evidence.get(key) is True]
-        evidence = positive[0] if len(positive) == 1 else "unknown"
+        evidence = positive[0] if len(positive) == 1 else None
     if not isinstance(evidence, str) or evidence not in allowed:
-        evidence = "unknown"
+        errors.append("invalid_evidence")
     frames = result.get("evidence_frames")
-    if not isinstance(frames, list) or not frames or any(type(n) is not int or not 1 <= n <= frame_count for n in frames):
-        evidence = "unknown"
+    if not isinstance(frames, list) or any(type(n) is not int or not 1 <= n <= frame_count for n in frames):
+        errors.append("invalid_frame_references")
         frames = []
-    if evidence == "visible_contact" and result.get("goalkeeper_contact") is not True:
-        evidence = "unknown"
-    if evidence == "visible_no_contact" and result.get("goalkeeper_contact") is not False:
-        evidence = "unknown"
-    if evidence == "visible_corner" and result.get("defending_corner") is not True:
-        evidence = "unknown"
-    result.update(evidence=evidence, evidence_frames=frames)
+    elif evidence != "unknown" and not frames:
+        errors.append("missing_frame_references")
+    contact, corner = result.get("goalkeeper_contact"), result.get("defending_corner")
+    if any(v is not None and type(v) is not bool for v in (contact, corner)):
+        errors.append("invalid_boolean")
+    category = result.get("category")
+    if evidence == "visible_contact" and (contact is not True or category in {"none", "unknown", "corner_kick"} or corner is True):
+        errors.append("contact_contradiction")
+    if evidence == "visible_no_contact" and (contact is not False or corner is True or category not in {None, "none", "unknown"}):
+        errors.append("no_contact_contradiction")
+    if evidence == "visible_corner" and (corner is not True or category != "corner_kick"):
+        errors.append("corner_contradiction")
+    for key in ("confidence", "quality_score"):
+        value = result.get(key, result.get("confidence", 0.))
+        if type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= 1:
+            errors.append("invalid_" + key)
+            value = 0.
+        result[key] = float(value)
+    if errors or evidence == "unknown":
+        evidence, frames = "unknown", []
+        result["goalkeeper_contact"] = None
+        result["defending_corner"] = None
+    result.update(evidence=evidence, evidence_frames=sorted(set(frames)), validation_errors=list(dict.fromkeys(errors)), review_frame_count=frame_count)
     return result
+
+
+def decode_visual_response(raw: str, frame_count: int) -> dict:
+    try:
+        return normalize_visual_evidence(parse_json(raw), frame_count)
+    except (ValueError, TypeError):
+        return normalize_visual_evidence({"evidence": "unknown", "evidence_frames": [], "validation_errors": ["invalid_json"]}, frame_count)

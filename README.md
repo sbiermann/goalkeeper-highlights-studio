@@ -1,6 +1,6 @@
 # Goalkeeper Highlights Studio
 
-**Version 0.16.23 (V16.0.23) – Entwicklungsstand**
+**Version 0.16.24 (V16.0.24) – Entwicklungsstand**
 
 ### Torwartauswahl
 
@@ -273,3 +273,8 @@ Qwen verwendet `review_start`/`review_end`, die den erkannten Aktionskern und Tr
 ### Evidenzbasierte Aktionsplanung (P1.1–P1.3)
 
 `clips.action_localization` lokalisiert Recovery anhand naher dynamischer Ball-/Torwartbeobachtungen, plant akzeptierte Aktionsclips mit Vor-/Nachlauf und sucht zeitlich zusammenhängende Fortsetzungen. Unlokalisierte Recovery, Standards und Distribution behalten ihre bisherigen Exportregeln. Schwellenwerte sind konfigurierbar; keine festen Clip-IDs.
+
+
+### Visuelle Prüfung (P1.4–P1.6)
+
+Qwen priorisiert Aktionsgrenzen und Triggerumgebung. Ungültige JSON-Antworten, Bildreferenzen und widersprüchliche Evidenz werden als unbekannt behandelt; ein begrenzter Retry ist möglich. Grenzwertige Ablehnungen können bei Tracking-Evidenz visuell geprüft werden. Unbekannte Evidenz allein ändert keine Entscheidung.
