@@ -1,3 +1,10 @@
+## v0.16.21 - manual goalkeeper anchor
+
+- Add manual-first selection on the first frame containing detected people, with automatic modes retained.
+- Persist recording-scoped torso, shorts and socks colour histograms outside the analysis output; reuse only on a clear appearance match.
+- Keep the original anchor immutable during adaptive tracking; allow explicit reselection.
+- Leave event classification and clip boundaries unchanged.
+
 ## v0.16.19 - split debug archives
 
 - Separate diagnostics, tracking database and independently extractable image archives (20 MB target).

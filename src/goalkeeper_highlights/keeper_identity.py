@@ -42,6 +42,7 @@ class KeeperIdentity:
         self.height = height
         self.track_id = box.track_id
         self.last_box = box
+        self.include_socks = reference_profile is not None and reference_profile.shape == (66, 1)
         self.reference_hist = reference_profile.copy() if reference_profile is not None else _appearance_histogram(frame, box)
         self.anchor_hist = self.reference_hist.copy() if self.reference_hist is not None else None
         self.last_seen_timestamp = 0.0
@@ -93,8 +94,13 @@ class KeeperIdentity:
                 timestamp - max(self.last_seen_timestamp, self.last_switch_timestamp)
                 > float(self.cfg.get("reid_long_loss_seconds", 3.0)))
 
+    def _descriptor(self, frame, box):
+        if self.include_socks:
+            return _appearance_histogram(frame, box, include_socks=True)
+        return _appearance_histogram(frame, box)
+
     def _score_all(self, frame: np.ndarray, persons: list[Box]) -> list[tuple[float, Box, dict[str, float]]]:
-        descriptors = [_appearance_histogram(frame, p) for p in persons]
+        descriptors = [self._descriptor(frame, p) for p in persons]
         scored = []
         for index, box in enumerate(persons):
             peers = descriptors[:index] + descriptors[index+1:]
@@ -146,7 +152,7 @@ class KeeperIdentity:
                     and exact_components["reference_colour"] >= float(self.cfg.get("reid_existing_min_reference_similarity", 0.50))
                     and score-exact_score < margin):
                 self._observe_position(exact_box, timestamp)
-                current = _appearance_histogram(frame, exact_box)
+                current = self._descriptor(frame, exact_box)
                 if (current is not None and exact_box.confidence >= 0.55
                         and exact_components['reference_colour'] >= 0.80 and exact_components['continuity'] >= 0.80):
                     self.reference_hist = current if self.reference_hist is None else cv2.addWeighted(self.reference_hist, .97, current, .03, 0)
@@ -245,7 +251,7 @@ class KeeperIdentity:
             # Otherwise it stays tied to the initial camera view, and genuine
             # keeper tracks can progressively fail the reference-colour gate.
             # Never update it from a pending or rejected player.
-            current_hist = _appearance_histogram(frame, best)
+            current_hist = self._descriptor(frame, best)
             if (current_hist is not None and best.confidence >= 0.55
                     and not long_loss and components['reference_colour'] >= 0.80 and components['continuity'] >= 0.80):
                 if self.reference_hist is None:

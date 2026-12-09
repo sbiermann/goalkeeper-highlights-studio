@@ -5,7 +5,7 @@ import numpy as np
 from .models import Box
 
 
-def _appearance_histogram(frame: np.ndarray, box: Box) -> np.ndarray | None:
+def _appearance_histogram(frame: np.ndarray, box: Box, *, include_socks: bool = False) -> np.ndarray | None:
     """Independent torso and shorts descriptors, including dark and green clothing."""
     height, width = frame.shape[:2]
     x1, y1 = max(0, int(box.x1)), max(0, int(box.y1))
@@ -15,7 +15,8 @@ def _appearance_histogram(frame: np.ndarray, box: Box) -> np.ndarray | None:
         return None
     h, w = crop.shape[:2]
     parts = []
-    for top, bottom in ((.15, .48), (.50, .72)):
+    regions = ((.15, .48), (.50, .72), (.78, .94)) if include_socks else ((.15, .48), (.50, .72))
+    for top, bottom in regions:
         region = crop[int(h*top):max(int(h*top)+1,int(h*bottom)), int(w*.25):max(int(w*.25)+1,int(w*.75))]
         hsv = cv2.cvtColor(region, cv2.COLOR_BGR2HSV)
         # Separate chromatic clothing from neutral clothing; hue is unstable

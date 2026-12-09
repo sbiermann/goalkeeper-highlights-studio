@@ -21,6 +21,7 @@ from .event_engine import GoalkeeperEventEngine
 from .profiling import PerformanceProfiler
 from .keeper_bootstrap import AutomaticGoalkeeperDetector
 from .keeper_identity import KeeperIdentity, KeeperMatch
+from .keeper_profile import profile_path, load_profile, save_profile, match_profile
 from .keeper_appearance import _appearance_histogram, _hist_similarity, _shirt_contrast
 
 # v0.13.11: Helper to detect controlled goalkeeper releases (punts, throws, rolls, passes)
@@ -4125,7 +4126,14 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
         store.save_video(path=Path(video.source_path) if hasattr(video, "source_path") else Path(video), duration=duration, fps=decoder.fps, width=decoder.width, height=decoder.height, frame_count=decoder.frame_count, decoder=config.get("decoder", {}).get("backend", "pyav"))
 
     identity: KeeperIdentity | None = None
-    automatic_enabled = bool(keeper_cfg.get("automatic_initial_detection", True))
+    selection_mode = keeper_cfg.get("selection_mode", "automatic_with_fallback")
+    if selection_mode not in {"manual_first", "automatic", "automatic_with_fallback"}:
+        raise ValueError(f"Unknown keeper selection mode: {selection_mode}")
+    noninteractive = benchmark_mode and benchmark_force_noninteractive_keeper_selection
+    manual_first = selection_mode == "manual_first" and not noninteractive
+    automatic_enabled = not manual_first and bool(keeper_cfg.get("automatic_initial_detection", True))
+    anchor_path = profile_path(video, store) if manual_first else None
+    saved_anchor = load_profile(anchor_path) if manual_first and not keeper_cfg.get("force_manual_reselection", False) else None
     bootstrap_seconds = max(0.0, float(keeper_cfg.get("bootstrap_seconds", 15.0)))
     bootstrap_max_seconds = max(bootstrap_seconds, float(keeper_cfg.get("bootstrap_max_seconds", 45.0)))
     bootstrap_recheck_seconds = max(1.0, float(keeper_cfg.get("bootstrap_recheck_seconds", 5.0)))
@@ -4402,22 +4410,36 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
                     if store is not None:
                         store.set_state("keeper_detection", bootstrap_result)
 
-            interactive_selection_enabled = bool(keeper_cfg.get("interactive_selection", True)) and not (
+            interactive_selection_enabled = (manual_first or (selection_mode != "automatic" and bool(keeper_cfg.get("interactive_selection", True)))) and not (
                 benchmark_mode and benchmark_force_noninteractive_keeper_selection
             )
 
             if keeper is None and identity is None and bootstrap_complete and interactive_selection_enabled and not interactive_done and persons:
                 if progress_callback:
-                    progress_callback(min(0.03, decoded.timestamp / max(duration, 1)), "Automatische Erkennung unsicher – warte auf Torwartauswahl")
+                    progress_callback(min(0.03, decoded.timestamp / max(duration, 1)), "Torwart auswählen" if manual_first else "Automatische Erkennung unsicher – warte auf Torwartauswahl")
                 selection_started = time.perf_counter()
-                keeper = select_keeper(decoded.image, persons)
+                reused_anchor = False
+                if manual_first and saved_anchor is not None:
+                    keeper = match_profile(decoded.image, persons, saved_anchor)
+                    reused_anchor = keeper is not None
+                if keeper is None:
+                    keeper = select_keeper(decoded.image, persons)
+                if manual_first and keeper is None:
+                    raise RuntimeError("Manual goalkeeper selection cancelled")
                 interactive_wait_seconds += max(0.0, time.perf_counter() - selection_started)
                 interactive_done = True
                 if keeper:
-                    identity = KeeperIdentity(decoded.image, keeper, keeper_cfg, decoder.width, decoder.height)
+                    anchor = saved_anchor if reused_anchor else (
+                        _appearance_histogram(decoded.image, keeper, include_socks=True) if manual_first else None)
+                    if manual_first and anchor is None:
+                        raise ValueError("Selected goalkeeper is too small for a reliable appearance profile")
+                    if manual_first and not reused_anchor:
+                        save_profile(anchor_path, anchor)
+                    identity = KeeperIdentity(decoded.image, keeper, keeper_cfg, decoder.width, decoder.height, reference_profile=anchor)
+                    identity.last_seen_timestamp = decoded.timestamp
                     identity_confidence = 1.0
                     identity_source = 'confirmed'
-                    bootstrap_result = {"selected": True, "method": "interactive_fallback", "keeper_label": "Keeper #1", "selected_track_id": keeper.track_id,
+                    bootstrap_result = {"selected": True, "method": ("persisted_manual_profile" if reused_anchor else "manual_first" if manual_first else "interactive_fallback"), "keeper_label": "Keeper #1", "selected_track_id": keeper.track_id,
                                         "confidence": 1.0, "manual_confirmation_confidence": 1.0,
                                         "automatic_confidence": float(bootstrap_result.get("confidence", 0.0)),
                                         "automatic_margin_to_second": float(bootstrap_result.get("margin_to_second", 0.0)),

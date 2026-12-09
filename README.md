@@ -1,6 +1,10 @@
 # Goalkeeper Highlights Studio
 
-**Version 0.16.20 (V16.0.20) – Entwicklungsstand**
+**Version 0.16.21 (V16.0.21) – Entwicklungsstand**
+
+### Torwartauswahl
+
+`keeper.selection_mode: manual_first` öffnet die Auswahl beim ersten Frame mit Personendetektionen. Das bestätigte Farbprofil (Trikot, Hose, Stutzen) wird in `.keeper_profiles` neben dem Ausgabeordner gespeichert und bei eindeutiger Übereinstimmung wiederverwendet. `keeper.force_manual_reselection: true` erzwingt eine neue Auswahl. Alternativen: `automatic` und `automatic_with_fallback`. Nichtinteraktive Benchmarks behalten den automatischen Modus.
 
 Automatisierte Tests erfolgreich; die erneute Validierung mit realen Spielaufnahmen läuft. Die vollständige Versionshistorie steht im [CHANGELOG](CHANGELOG.md).
 
