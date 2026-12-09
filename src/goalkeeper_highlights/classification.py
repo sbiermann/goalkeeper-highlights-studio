@@ -246,6 +246,9 @@ def classify(video, candidates: list[Candidate], config: dict, keeper_lookup=Non
     device = None
 
     seen_responses = set()
+    cleanup_interval = max(1, int(cfg.get('cleanup_interval', 8)))
+    reviewed = 0
+    stats.update(qwen_cleanup_calls=0, qwen_cleanup_seconds=0.0, qwen_frame_extraction_seconds=0.0)
     for index, candidate in enumerate(candidates, 1):
         if candidate.continuation_absorbed:
             continue
@@ -307,7 +310,11 @@ def classify(video, candidates: list[Candidate], config: dict, keeper_lookup=Non
         try:
             candidate.qwen_first_pass_called = True
             first_pass_started = time.perf_counter()
+            reviewed += 1
+            extraction_started = time.perf_counter()
             images = extract_frames(video, candidate, min(int(cfg["frames_per_candidate"]), int(cfg.get("max_review_frames", 8))), keeper_lookup, ball_lookup, Path(debug_dir)/f"{index:03d}"/"first" if debug_dir else None)
+            stats['qwen_frame_extraction_seconds'] += time.perf_counter() - extraction_started
+            candidate.score_breakdown['visual_first_frame_count'] = len(images)
             if len(images) < 3:
                 raise RuntimeError("Zu wenige Frames aus dem Kandidatenclip gelesen")
             content = [{"type": "image", "image": image} for image in images]
@@ -338,8 +345,7 @@ def classify(video, candidates: list[Candidate], config: dict, keeper_lookup=Non
             candidate.qwen_first_pass_seconds = time.perf_counter() - first_pass_started
             stats["qwen_first_pass_seconds"] = float(stats["qwen_first_pass_seconds"]) + candidate.qwen_first_pass_seconds
             del inputs, generated, images, content, messages
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
+            candidate.score_breakdown['visual_first_evidence'] = data.copy()
             first_pass_contact = contact
             first_pass_confidence = qwen_confidence
 
@@ -369,7 +375,10 @@ def classify(video, candidates: list[Candidate], config: dict, keeper_lookup=Non
                     review_end=min(upper, review_end + float(retry_cfg.get("retry_context_after", 2.0))))
                 
                 try:
+                    extraction_started = time.perf_counter()
                     retry_images = extract_frames(video, retry_candidate, min(int(retry_cfg.get("retry_frames", 12)), int(cfg.get("max_review_frames", 8))), keeper_lookup, ball_lookup, Path(debug_dir)/f"{index:03d}"/"retry" if debug_dir else None)
+                    stats['qwen_frame_extraction_seconds'] += time.perf_counter() - extraction_started
+                    candidate.score_breakdown['visual_retry_frame_count'] = len(retry_images)
                     if len(retry_images) >= 3:
                         retry_content = [{"type": "image", "image": image} for image in retry_images]
                         retry_content.append({
@@ -393,6 +402,7 @@ def classify(video, candidates: list[Candidate], config: dict, keeper_lookup=Non
                             retry_generated = model.generate(**retry_inputs, max_new_tokens=200, do_sample=False)
                         retry_raw = processor.batch_decode(retry_generated[:, retry_inputs["input_ids"].shape[1]:], skip_special_tokens=True)[0]
                         retry_data = decode_visual_response(retry_raw, len(retry_images))
+                        candidate.score_breakdown["visual_retry_evidence"] = retry_data.copy()
                         candidate.score_breakdown["visual_retry_validation_errors"] = retry_data.get("validation_errors", [])
                         if data.get("evidence") == "unknown" or (retry_data.get("evidence") != "unknown" and retry_data["confidence"] >= data["confidence"]):
                             if data.get("evidence") != "unknown" and retry_data.get("evidence") != data.get("evidence"):
@@ -433,9 +443,24 @@ def classify(video, candidates: list[Candidate], config: dict, keeper_lookup=Non
             candidate.quality_score = candidate.heuristic_score
             candidate.qwen_raw = str(exc)
         finally:
-            gc.collect()
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
+            # Release references before periodically returning unused allocator blocks.
+            inputs = generated = images = content = messages = None
+            retry_inputs = retry_generated = retry_images = retry_content = retry_messages = None
+            if reviewed % cleanup_interval == 0:
+                cleanup_started = time.perf_counter()
+                gc.collect()
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+                stats["qwen_cleanup_calls"] += 1
+                stats["qwen_cleanup_seconds"] += time.perf_counter() - cleanup_started
+    if model_loaded:
+        model = processor = None
+        cleanup_started = time.perf_counter()
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        stats["qwen_cleanup_calls"] += 1
+        stats["qwen_cleanup_seconds"] += time.perf_counter() - cleanup_started
     return stats
 
 

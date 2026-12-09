@@ -92,6 +92,8 @@ def create_debug_package(output: Path, candidates: list[Candidate], timings: dic
     debug_dir.mkdir(parents=True, exist_ok=True)
     records = [_candidate_record(i, c) for i, c in enumerate(candidates, 1)]
     (debug_dir / "final_candidates.json").write_text(json.dumps(records, indent=2, ensure_ascii=False), encoding="utf-8")
+    audit = build_action_audit(candidates)
+    (debug_dir / 'action_review_audit.json').write_text(json.dumps(audit, indent=2, ensure_ascii=False), encoding='utf-8')
     # Compatibility name retained for existing review scripts.
     (debug_dir / "all_candidates.json").write_text(json.dumps(records, indent=2, ensure_ascii=False), encoding="utf-8")
 
@@ -343,3 +345,34 @@ def export_split_debug_archives(output: Path, *, compact: bool = True, max_image
             if old.name not in names:
                 old.unlink()
     return [output / name for name in names]
+
+
+
+def build_action_audit(candidates):
+    """Expose final decision and boundary invariants without changing candidates."""
+    records = []
+    for index, c in enumerate(candidates, 1):
+        s = c.score_breakdown
+        flags = []
+        if not c.start <= c.trigger_time <= c.end or c.end <= c.start:
+            flags.append("invalid_export_window")
+        if c.action_end and (c.action_start < c.start or c.action_end > c.end):
+            flags.append("action_outside_export")
+        if c.review_start is not None and c.review_end is not None and not c.review_start <= c.trigger_time <= c.review_end:
+            flags.append("trigger_outside_review")
+        if s.get("localization_evidence_missing"):
+            flags.append("localization_evidence_missing")
+        if s.get("visual_validation_errors"):
+            flags.append("invalid_visual_evidence")
+        records.append(dict(index=index, candidate_id=c.candidate_id, accepted=c.accepted,
+            category=c.category, rejection_reason=c.rejection_reason,
+            identity_confidence=c.identity_confidence, ball_confidence=c.ball_confidence,
+            trigger=c.trigger_time, action=[c.action_start,c.action_end],
+            review=[c.review_start,c.review_end], export=[c.start,c.end],
+            boundary_reason=c.clip_boundary_reason, flags=flags,
+            localization={k:v for k,v in s.items() if k.startswith(("localization_", "action_plan_", "action_continuation_", "trigger_window_"))},
+            visual={k:v for k,v in s.items() if k.startswith("visual_")},
+            routing=c.routing_category))
+    return {"candidate_count":len(records), "accepted_count":sum(r["accepted"] for r in records),
+            "flag_counts":{flag:sum(flag in r["flags"] for r in records) for flag in sorted({f for r in records for f in r["flags"]})},
+            "candidates":records}

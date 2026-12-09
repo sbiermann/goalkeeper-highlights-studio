@@ -18,6 +18,10 @@ class AnalysisStore:
     def __init__(self, path: Path) -> None:
         self.path = path
         self.connection = sqlite3.connect(path)
+        self._recovery_cache = None
+        self._recovery_cache_changes = -1
+        self.recovery_cache_hits = 0
+        self.recovery_cache_misses = 0
         self.connection.row_factory = sqlite3.Row
         self._create_schema()
 
@@ -240,7 +244,12 @@ class AnalysisStore:
         return tuple(row) if row else None
 
     def recovery_observations(self) -> list[dict[str, Any]]:
-        """Return per-frame keeper/ball geometry for the generic missed-action pass."""
+        """Cache the observation snapshot until SQLite reports a write."""
+        changes = self.connection.total_changes
+        if self._recovery_cache is not None and self._recovery_cache_changes == changes:
+            self.recovery_cache_hits += 1
+            return [dict(row) for row in self._recovery_cache]
+        self.recovery_cache_misses += 1
         rows = self.connection.execute(
             """
             SELECT f.frame_index, f.timestamp, f.keeper_track_id,
@@ -253,7 +262,9 @@ class AnalysisStore:
             ORDER BY f.timestamp, b.confidence DESC
             """
         ).fetchall()
-        return [dict(row) for row in rows]
+        self._recovery_cache = [dict(row) for row in rows]
+        self._recovery_cache_changes = changes
+        return [dict(row) for row in self._recovery_cache]
 
     def keeper_identity_timeline(self) -> list[dict[str, Any]]:
         rows = self.connection.execute(

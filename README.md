@@ -1,6 +1,6 @@
 # Goalkeeper Highlights Studio
 
-**Version 0.16.24 (V16.0.24) – Entwicklungsstand**
+**Version 0.16.25 (V16.0.25) – Entwicklungsstand**
 
 ### Torwartauswahl
 
@@ -278,3 +278,8 @@ Qwen verwendet `review_start`/`review_end`, die den erkannten Aktionskern und Tr
 ### Visuelle Prüfung (P1.4–P1.6)
 
 Qwen priorisiert Aktionsgrenzen und Triggerumgebung. Ungültige JSON-Antworten, Bildreferenzen und widersprüchliche Evidenz werden als unbekannt behandelt; ein begrenzter Retry ist möglich. Grenzwertige Ablehnungen können bei Tracking-Evidenz visuell geprüft werden. Unbekannte Evidenz allein ändert keine Entscheidung.
+
+
+### Performance und Diagnose (P2.1/P2.2)
+
+SQLite-Recovery-Beobachtungen werden bis zur nächsten Datenbankänderung zwischengespeichert. Qwen bereinigt den Allocator periodisch (`qwen.cleanup_interval: 8`) und nach Abschluss. `debug/action_review_audit.json` enthält Aktions-, Review- und Exportfenster, Warnungen und normalisierte visuelle Evidenz beider Durchläufe. Performance-Metriken erfassen Frame-Extraktion, Cleanup, Clip-Planung und Cache-Treffer. Die Erkennungsschwellen bleiben unverändert.

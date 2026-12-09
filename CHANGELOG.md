@@ -1,3 +1,10 @@
+## v0.16.25 - P2.1/P2.2
+
+- Cache recovery observations between database writes with defensive copies.
+- Periodic Qwen allocator cleanup and explicit tensor reference release; retain frame budget and review rules.
+- Record extraction, cleanup, planning and cache metrics.
+- Add action review audit with boundary flags and both normalized visual passes.
+
 ## v0.16.24 - P1.4–P1.6
 
 - Prioritize action boundaries and contact-near frames.

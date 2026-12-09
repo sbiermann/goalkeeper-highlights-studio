@@ -145,6 +145,7 @@ def run(
         timings["classification_seconds"] = time.perf_counter() - classification_started
         timings.update(classification_stats)
         
+        planning_started = time.perf_counter()
         clips_cfg = config["clips"]
         refine_compact_windows(candidates, clips_cfg)
         localization_cfg = clips_cfg.get('action_localization', {})
@@ -155,6 +156,9 @@ def run(
             enforce_export_window(candidate, source_manifest, duration, bool(clips_cfg.get('allow_cross_source_clips', False)))
         store.replace_candidates(candidates)
 
+        timings['clip_planning_seconds'] = time.perf_counter() - planning_started
+        timings['recovery_cache_hits'] = store.recovery_cache_hits
+        timings['recovery_cache_misses'] = store.recovery_cache_misses
         encoder = resolve_encoder(ffmpeg, clips_cfg) if str(clips_cfg.get("mode", "accurate")) != "fast" else "stream_copy"
         timings["encoder"] = encoder
         timings["clip_mode"] = str(clips_cfg.get("mode", "accurate"))
