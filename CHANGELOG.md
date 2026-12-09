@@ -1,3 +1,10 @@
+## v0.16.23 - P1.1–P1.3
+
+- Mask recovery by action cores rather than padded clips; reject motion estimates across observation gaps or track changes.
+- Localize recovery triggers using close dynamic evidence instead of search-window starts.
+- Plan accepted action windows with category-specific context and evidence-linked continuation, bounded by source and next accepted trigger.
+- Preserve existing rules for distribution, corners and unlocalized recovery.
+
 ## v0.16.22 - P0.3/P0.4
 
 - Separate visual review windows from export boundaries; include detected action core and trigger within source limits.

@@ -1,6 +1,6 @@
 # Goalkeeper Highlights Studio
 
-**Version 0.16.22 (V16.0.22) – Entwicklungsstand**
+**Version 0.16.23 (V16.0.23) – Entwicklungsstand**
 
 ### Torwartauswahl
 
@@ -268,3 +268,8 @@ Bei manuellem Referenzprofil müssen Trikot, Hose und Stutzen jeweils den Mindes
 ### Aktionskern, visuelle Prüfung und Export (P0.3/P0.4)
 
 Qwen verwendet `review_start`/`review_end`, die den erkannten Aktionskern und Trigger innerhalb der Quelldatei einschließen. Der Export verwendet weiterhin `start`/`end`. Nach sämtlichen Clip-Verfeinerungen wird der Trigger im Exportfenster garantiert; Korrekturen werden in `score_breakdown` dokumentiert. Retracking und Reclassification erzeugen Clips neu.
+
+
+### Evidenzbasierte Aktionsplanung (P1.1–P1.3)
+
+`clips.action_localization` lokalisiert Recovery anhand naher dynamischer Ball-/Torwartbeobachtungen, plant akzeptierte Aktionsclips mit Vor-/Nachlauf und sucht zeitlich zusammenhängende Fortsetzungen. Unlokalisierte Recovery, Standards und Distribution behalten ihre bisherigen Exportregeln. Schwellenwerte sind konfigurierbar; keine festen Clip-IDs.

@@ -110,6 +110,19 @@ keeper:
   # similarity to the initially selected shirt 10%.
 
 clips:
+  action_localization:
+    enabled: true
+    minimum_ball_confidence: 0.28
+    maximum_contact_distance: 0.45
+    minimum_keeper_motion: 0.15
+    minimum_ball_motion: 0.4
+    maximum_observation_gap: 0.5
+    minimum_evidence_frames: 2
+    activity_gap_seconds: 1.0
+    continuation_search_seconds: 6.0
+    pre_seconds: 5.0
+    post_seconds: 5.0
+    save_post_seconds: 6.0
   # 0.13 plans clip boundaries from the observed beginning and end of the
   # goalkeeper action. These values are context margins, not fixed windows
   # around the trigger frame.

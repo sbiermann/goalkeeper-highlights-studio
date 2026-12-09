@@ -21,6 +21,7 @@ from .event_engine import GoalkeeperEventEngine
 from .profiling import PerformanceProfiler
 from .keeper_bootstrap import AutomaticGoalkeeperDetector
 from .keeper_identity import KeeperIdentity, KeeperMatch
+from .action_localization import ActionEvidence, localize_recovery
 from .keeper_profile import profile_path, load_profile, save_profile, match_profile
 from .keeper_appearance import _appearance_histogram, _hist_similarity, _shirt_contrast, full_clothing_visible
 
@@ -1163,6 +1164,8 @@ def recover_missed_keeper_actions(store, existing: list[Candidate], duration: fl
             ball_motion = math.hypot(bx-pbx, by-pby)/diag/dt
             if previous_distance is not None:
                 approach = max(0.0, previous_distance-distance)/dt
+            if dt > float(recovery_cfg.get('maximum_observation_gap', .5)) or row.get('keeper_track_id') != previous.get('keeper_track_id'):
+                keeper_motion = ball_motion = approach = 0.0
         previous = row
         previous_distance = distance
         dynamic = keeper_motion >= motion_limit or ball_motion >= ball_motion_limit or approach >= approach_limit
@@ -1190,7 +1193,7 @@ def recover_missed_keeper_actions(store, existing: list[Candidate], duration: fl
         if len(group) < min_frames and not single_frame_dynamic:
             continue
         start_t, end_t = group[0][0], group[-1][0]
-        if any(start_t <= c.end + mask_margin and end_t >= c.start - mask_margin for c in accepted_mask):
+        if any(start_t <= max(c.action_end or c.trigger_time, c.trigger_time) + mask_margin and end_t >= min(c.action_start or c.trigger_time, c.trigger_time) - mask_margin for c in accepted_mask):
             continue
         min_distance = min(v[1] for v in group)
         score = min(0.82, 0.36 + 0.18*(1-min_distance/close_limit)
@@ -1208,7 +1211,7 @@ def recover_missed_keeper_actions(store, existing: list[Candidate], duration: fl
                              "recovery_ball_motion": max_ball_motion, "recovery_approach": max_approach,
                              "recovery_frames": len(group),
                              "bootstrap_recovery_candidate": 1.0 if start_t <= 20.0 else 0.0},
-            action_start=max(0.0, start_t-before), action_end=end_t,
+            action_start=start_t, action_end=end_t,
             clip_boundary_reason="dynamic_recovery_pass", recovery_candidate=True,
         ))
     return recovered
@@ -1247,7 +1250,7 @@ def recover_uncovered_activity_windows(store, existing: list[Candidate], duratio
     for bucket, group in sorted(buckets.items()):
         start = bucket * bucket_seconds
         end = start + bucket_seconds
-        if any(c.start - mask <= end and c.end + mask >= start for c in existing):
+        if any(c.accepted and min(c.action_start or c.trigger_time, c.trigger_time) - mask <= end and max(c.action_end or c.trigger_time, c.trigger_time) + mask >= start for c in existing):
             continue
         centers: list[tuple[float, float]] = []
         ball_conf = 0.0
@@ -4788,6 +4791,13 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
         candidate.lifecycle_reason = candidate.lifecycle_reason or "dynamic_recovery_pass"
         candidate.lifecycle_events.append({"stage": "recovery", "reason": candidate.lifecycle_reason})
     diagnostic_recovered = recover_uncovered_activity_windows(store, candidates + recovered, duration, config)
+    localization_cfg = clips.get('action_localization', {})
+    if store is not None and localization_cfg.get('enabled', True):
+        evidence = ActionEvidence(store.recovery_observations(), localization_cfg)
+        from .action_windows import source_bounds
+        for candidate in recovered + diagnostic_recovered:
+            lo, hi = source_bounds(candidate, video, duration)
+            localize_recovery(candidate, evidence, lo, hi)
     candidates.extend(recovered)
     candidates.extend(diagnostic_recovered)
     if store is not None:

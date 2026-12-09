@@ -10,6 +10,7 @@ from typing import Callable
 
 from .models import Candidate
 from .action_windows import prepare_review_window, enforce_export_window
+from .action_localization import ActionEvidence, plan_action_clips
 from .classification import classify, refine_compact_windows
 from .detection import clamp_clip_windows_to_sources, detect
 from .diagnostics import create_debug_package
@@ -146,6 +147,9 @@ def run(
         
         clips_cfg = config["clips"]
         refine_compact_windows(candidates, clips_cfg)
+        localization_cfg = clips_cfg.get('action_localization', {})
+        if localization_cfg.get('enabled', True):
+            plan_action_clips(candidates, ActionEvidence(store.recovery_observations(), localization_cfg), source_manifest, duration, localization_cfg)
         clamp_clip_windows_to_sources(candidates, source_manifest, clips_cfg)
         for candidate in candidates:
             enforce_export_window(candidate, source_manifest, duration, bool(clips_cfg.get('allow_cross_source_clips', False)))
