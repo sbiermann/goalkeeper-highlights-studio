@@ -1,6 +1,6 @@
 # Goalkeeper Highlights Studio
 
-**Version 0.16.21 (V16.0.21) – Entwicklungsstand**
+**Version 0.16.22 (V16.0.22) – Entwicklungsstand**
 
 ### Torwartauswahl
 
@@ -263,3 +263,8 @@ Geplante Verbesserungen umfassen unter anderem:
 
 
 Bei manuellem Referenzprofil müssen Trikot, Hose und Stutzen jeweils den Mindestwert `clothing_min_part_similarity` erreichen. Bei geometrisch unsicherer Sichtbarkeit wird kein neuer Track bestätigt; bestehende Tracks erhalten höchstens `clothing_unknown_grace_seconds` Nachsicht. Die Sichtbarkeitsprüfung ist geometrisch, keine Pose-Segmentierung.
+
+
+### Aktionskern, visuelle Prüfung und Export (P0.3/P0.4)
+
+Qwen verwendet `review_start`/`review_end`, die den erkannten Aktionskern und Trigger innerhalb der Quelldatei einschließen. Der Export verwendet weiterhin `start`/`end`. Nach sämtlichen Clip-Verfeinerungen wird der Trigger im Exportfenster garantiert; Korrekturen werden in `score_breakdown` dokumentiert. Retracking und Reclassification erzeugen Clips neu.

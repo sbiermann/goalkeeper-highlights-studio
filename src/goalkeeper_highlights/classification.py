@@ -6,6 +6,7 @@ import re
 import time
 from typing import Any
 from pathlib import Path
+from dataclasses import replace
 
 import cv2
 import numpy as np
@@ -18,7 +19,8 @@ from .models import Candidate
 def review_timestamps(candidate: Candidate, count: int) -> list[float]:
     """Sample contact densely and reserve context for distinct action phases."""
     count = max(3, count)
-    start, end = candidate.start, candidate.end
+    start = candidate.review_start if candidate.review_start is not None else candidate.start
+    end = candidate.review_end if candidate.review_end is not None else candidate.end
     center = min(end, max(start, candidate.trigger_time))
     clamp = lambda t: min(end, max(start, float(t)))
     action_start = clamp(candidate.action_start if candidate.action_start is not None else center)
@@ -352,13 +354,16 @@ def classify(video, candidates: list[Candidate], config: dict, keeper_lookup=Non
                     print(f"  Uncertain result (conf={qwen_confidence:.2f}), retrying with more context...")
                 
                 # Expand context for retry
-                orig_start, orig_end = candidate.start, candidate.end
-                candidate.start = max(0, candidate.start - float(retry_cfg.get("retry_context_before", 2.0)))
-                # We don't have total duration easily here, but extract_frames handles it via video.locate or VideoCapture
-                candidate.end = candidate.end + float(retry_cfg.get("retry_context_after", 2.0))
+                review_start = candidate.review_start if candidate.review_start is not None else candidate.start
+                review_end = candidate.review_end if candidate.review_end is not None else candidate.end
+                lower = candidate.review_source_start if candidate.review_source_start is not None else 0.
+                upper = candidate.review_source_end if candidate.review_source_end is not None else getattr(video, "total_duration_seconds", float("inf"))
+                retry_candidate = replace(candidate,
+                    review_start=max(lower, review_start - float(retry_cfg.get("retry_context_before", 2.0))),
+                    review_end=min(upper, review_end + float(retry_cfg.get("retry_context_after", 2.0))))
                 
                 try:
-                    retry_images = extract_frames(video, candidate, min(int(retry_cfg.get("retry_frames", 12)), int(cfg.get("max_review_frames", 8))), keeper_lookup, ball_lookup, Path(debug_dir)/f"{index:03d}"/"retry" if debug_dir else None)
+                    retry_images = extract_frames(video, retry_candidate, min(int(retry_cfg.get("retry_frames", 12)), int(cfg.get("max_review_frames", 8))), keeper_lookup, ball_lookup, Path(debug_dir)/f"{index:03d}"/"retry" if debug_dir else None)
                     if len(retry_images) >= 3:
                         retry_content = [{"type": "image", "image": image} for image in retry_images]
                         retry_content.append({
@@ -394,7 +399,7 @@ def classify(video, candidates: list[Candidate], config: dict, keeper_lookup=Non
                     stats["qwen_second_pass_seconds"] = float(stats["qwen_second_pass_seconds"]) + candidate.qwen_second_pass_seconds
                     # Restore original boundaries for the candidate object, 
                     # but the classification decision is based on the retry.
-                    candidate.start, candidate.end = orig_start, orig_end
+                    pass  # Retry uses a separate review window; export boundaries are untouched.
 
             candidate.qwen_raw = raw
             signature = (str(data.get("evidence")), str(data.get("description")), str(data.get("evidence_frames")), qwen_confidence)

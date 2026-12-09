@@ -1,3 +1,10 @@
+## v0.16.22 - P0.3/P0.4
+
+- Separate visual review windows from export boundaries; include detected action core and trigger within source limits.
+- Retry context no longer mutates export boundaries.
+- Enforce trigger containment after final clip refinement and source clamping, with diagnostics.
+- Rebuild stale clips after retracking.
+
 ### P0.2 follow-up
 
 - Require independent agreement of all three clothing regions for manual-anchor tracking and reuse; no compensation by location or track ID.

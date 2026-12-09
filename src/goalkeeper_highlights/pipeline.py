@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Callable
 
 from .models import Candidate
+from .action_windows import prepare_review_window, enforce_export_window
 from .classification import classify, refine_compact_windows
 from .detection import clamp_clip_windows_to_sources, detect
 from .diagnostics import create_debug_package
@@ -131,6 +132,8 @@ def run(
         visual_debug = output / "debug" / "qwen_inputs"
         if visual_debug.exists():
             shutil.rmtree(visual_debug)
+        for candidate in candidates:
+            prepare_review_window(candidate, source_manifest, duration)
         classification_stats = classify(
             analysis_video, candidates, config,
             keeper_lookup=store.keeper_box_at,
@@ -144,6 +147,8 @@ def run(
         clips_cfg = config["clips"]
         refine_compact_windows(candidates, clips_cfg)
         clamp_clip_windows_to_sources(candidates, source_manifest, clips_cfg)
+        for candidate in candidates:
+            enforce_export_window(candidate, source_manifest, duration, bool(clips_cfg.get('allow_cross_source_clips', False)))
         store.replace_candidates(candidates)
 
         encoder = resolve_encoder(ffmpeg, clips_cfg) if str(clips_cfg.get("mode", "accurate")) != "fast" else "stream_copy"
@@ -155,7 +160,7 @@ def run(
         rejected_dir = output / "rejected"
         export_rejected = bool(config.get("runtime", {}).get("export_rejected", True)) and not benchmark_mode
 
-        if reclassify:
+        if reclassify or retrack:
             for directory in (clips_dir, rejected_dir):
                 if directory.exists():
                     shutil.rmtree(directory)
