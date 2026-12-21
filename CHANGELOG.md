@@ -1,3 +1,8 @@
+## v0.16.26 - Routing regression coverage
+
+- Update HIGH routing fixtures to include corroborating tracking evidence.
+- Cover weak tracking, rejected candidates and disabled Qwen; expose the reason for HIGH downgrade.
+
 ## v0.16.25 - P2.1/P2.2
 
 - Cache recovery observations between database writes with defensive copies.

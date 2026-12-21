@@ -1,6 +1,6 @@
 # Goalkeeper Highlights Studio
 
-**Version 0.16.25 (V16.0.25) – Entwicklungsstand**
+**Version 0.16.26 (V16.0.26) – Entwicklungsstand**
 
 ### Torwartauswahl
 

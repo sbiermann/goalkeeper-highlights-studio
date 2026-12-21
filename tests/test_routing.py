@@ -25,6 +25,10 @@ class TestRoutingAndClassification(unittest.TestCase):
     def test_routing_high(self):
         c = Candidate(start=0, end=5, trigger_time=2, min_normalized_distance=0.1, keeper_track_id=1)
         c.event_score = 0.90
+        c.identity_confidence = .8
+        c.ball_confidence = .7
+        c.contact_frames = 3
+        c.departure_speed = .3
         calculate_routing(c, self.config)
         self.assertEqual(c.routing_category, "HIGH")
 
@@ -43,6 +47,9 @@ class TestRoutingAndClassification(unittest.TestCase):
     def test_routing_possession_bonus(self):
         c = Candidate(start=0, end=5, trigger_time=2, min_normalized_distance=0.2, keeper_track_id=1)
         c.event_score = 0.82
+        c.identity_confidence = .8
+        c.ball_confidence = .7
+        c.contact_frames = 3
         c.possession_duration = 1.0
         calculate_routing(c, self.config)
         # 0.82 + 0.05 = 0.87 -> HIGH
@@ -58,6 +65,10 @@ class TestRoutingAndClassification(unittest.TestCase):
     def test_classify_high_skips_qwen(self):
         c = Candidate(start=0, end=5, trigger_time=2, min_normalized_distance=0.1, keeper_track_id=1)
         c.event_score = 0.95
+        c.identity_confidence = .8
+        c.ball_confidence = .7
+        c.contact_frames = 3
+        c.departure_speed = .3
         candidates = [c]
         # We don't need a real video object because Qwen won't be called
         classify(None, candidates, self.config)
@@ -246,3 +257,17 @@ def test_split_debug_archives(tmp_path):
             assert archive.stat().st_size <= 1024
     assert len(members) == len(set(members)) == 5
     assert (tmp_path / "analysis.sqlite3").read_bytes() == b"database"
+
+
+def test_high_score_without_tracking_requires_review():
+    c = Candidate(0, 5, 2, .1, 1, event_score=.95, accepted=True)
+    calculate_routing(c, {"qwen": {"routing": {}}})
+    assert c.routing_category == "MEDIUM"
+    assert c.routing_reason == "high_requires_tracking_evidence"
+
+
+def test_rejected_candidate_cannot_route_high_even_with_tracking():
+    c = Candidate(0, 5, 2, .1, 1, event_score=.95, accepted=False,
+                  identity_confidence=.8, ball_confidence=.7, contact_frames=3, departure_speed=.3)
+    calculate_routing(c, {"qwen": {"routing": {}}})
+    assert c.routing_category == "MEDIUM"

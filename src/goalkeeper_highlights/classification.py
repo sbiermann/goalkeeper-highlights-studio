@@ -199,6 +199,8 @@ def calculate_routing(candidate: Candidate, config: dict) -> None:
     else:
         candidate.routing_category = "MEDIUM"
     
+    if candidate.routing_category == "MEDIUM" and candidate.routing_score >= cfg.get("high_threshold", 0.85):
+        reasons.append("high_requires_tracking_evidence" if candidate.accepted else "high_requires_accepted_candidate")
     candidate.routing_reason = ",".join(reasons)
 
 

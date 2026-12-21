@@ -36,7 +36,8 @@ def test_uncovered_activity_becomes_recovery_candidate():
 
 
 def test_qwen_disabled_still_records_routing():
-    c = Candidate(0, 2, 1, .1, 1, event_score=.9, accepted=True)
+    c = Candidate(0, 2, 1, .1, 1, event_score=.9, accepted=True,
+                  identity_confidence=.8, ball_confidence=.7, contact_frames=3, departure_speed=.3)
     config = {"qwen": {"enabled": False, "routing": {"enabled": True, "high_threshold": .85, "low_threshold": .15}}}
     stats = classify(None, [c], config)
     assert c.routing_category == "HIGH"
@@ -58,3 +59,10 @@ def test_bootstrap_requires_winner_margin(monkeypatch):
     assert box is None
     assert not result["selected"]
     assert result["margin_to_second"] < .05
+
+
+def test_qwen_disabled_preserves_uncorroborated_decisions():
+    candidates = [Candidate(0, 2, 1, .1, 1, event_score=.95, accepted=accepted) for accepted in (True, False)]
+    classify(None, candidates, {"qwen": {"enabled": False, "routing": {}}})
+    assert [c.accepted for c in candidates] == [True, False]
+    assert all(c.routing_category == "MEDIUM" for c in candidates)
