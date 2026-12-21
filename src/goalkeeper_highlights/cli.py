@@ -205,11 +205,26 @@ def _print_summary(summary: dict[str, object]) -> None:
     print(f"  Highlights:          {accepted}")
     print(f"  Verworfen:           {rejected}")
     print(f"  Zusammengeführt:     {merged_candidates}")
+    if summary.get("action_windows_repaired"):
+        print(f"  Aktionsfenster korrigiert: {summary['action_windows_repaired']}")
+    if summary.get("action_windows_source_limited"):
+        print(f"  Durch Quellgrenze begrenzt: {summary['action_windows_source_limited']}")
+
 
     print("\nTorwart")
     print(f"  Identität:           {keeper_label}")
     print(f"  Konfidenz:           {keeper_confidence * 100:.0f} %")
     print(f"  Re-Identifikationen: {keeper_reids}")
+    print(f"  Auswahl:             {summary.get('keeper_selection_mode', '–')}")
+
+    print("\nQwen")
+    print(f"  Status:              {summary.get('qwen_status', 'unknown')}")
+    if summary.get("qwen_effective_mode"):
+        print(f"  Lade-Modus:          {summary['qwen_effective_mode']}")
+    print(f"  Visuelle Prüfungen:  {summary.get('qwen_reviews_completed', 0)}")
+    if summary.get("qwen_review_errors"):
+        print(f"  Prüfungsfehler:      {summary['qwen_review_errors']} (siehe Diagnose)")
+
 
     print("\nLeistung")
     print(f"  Analysezeit:         {_format_duration(float(summary['analysis_seconds']))}")

@@ -1,10 +1,10 @@
 # Goalkeeper Highlights Studio
 
-**Version 0.16.27 (V16.0.27) – Entwicklungsstand**
+**Version 0.16.29 (V16.0.29) – Entwicklungsstand**
 
 ### Torwartauswahl
 
-`keeper.selection_mode: manual_first` öffnet die Auswahl beim ersten Frame mit Personendetektionen. Das bestätigte Farbprofil (Trikot, Hose, Stutzen) wird in `.keeper_profiles` neben dem Ausgabeordner gespeichert und bei eindeutiger Übereinstimmung wiederverwendet. `keeper.force_manual_reselection: true` erzwingt eine neue Auswahl. Alternativen: `automatic` und `automatic_with_fallback`. Nichtinteraktive Benchmarks behalten den automatischen Modus.
+`keeper.selection_mode: manual_first` öffnet die Auswahl beim ersten Frame mit Personendetektionen. Jede neue Vollanalyse (auch mit `--overwrite`) verlangt eine manuelle Bestätigung. Das bestätigte Farbprofil (Trikot, Hose, Stutzen) wird in `.keeper_profiles` neben dem Ausgabeordner gespeichert; nur `--retrack-only` darf es bei eindeutiger Übereinstimmung wiederverwenden. `keeper.force_manual_reselection: true` erzwingt auch beim Retracking eine neue Auswahl. `--reclassify-only` oder die Wiederaufnahme einer bereits abgeschlossenen Detektion verwenden die vorhandene Identität. Alternativen: `automatic` und `automatic_with_fallback`. Nichtinteraktive Benchmarks behalten den automatischen Modus.
 
 Kurzzeitige Farbabweichungen einzelner Kleidungsstücke oder verdeckte Regionen dürfen einen bereits bestätigten, räumlich kontinuierlichen Track nur begrenzt erhalten (0,75 s bzw. 0,5 s). Neue Tracks benötigen weiterhin ein vollständiges plausibles Outfit und wiederholte Bestätigung. Während der Aufnahme werden bis zu sechs zusammengehörige Referenzen aus bestätigten Beobachtungen gehalten; das gespeicherte manuelle Profil bleibt unverändert.
 
@@ -297,3 +297,11 @@ SQLite-Recovery-Beobachtungen werden bis zur nächsten Datenbankänderung zwisch
 - Admit anchor-matching clothing snapshots at the garment threshold; require repeated full-outfit evidence for new tracks.
 - Capture raw ball detections before ByteTrack using an observation-only callback; retain tracked persons.
 - P1/P2 and event classification unchanged. Real-video validation pending.
+
+## V0.16.29 — P0.7–P0.10: Qwen, manual selection and action coverage
+
+- Qwen uses native eager attention; Transformers 5 optional Hub kernels are disabled explicitly. If configured CUDA 4-bit loading fails, retry native CUDA FP16. No silent CPU fallback from CUDA.
+- Requested visual review cannot silently succeed on a model-load failure. Persist all attempts, exception types and tracebacks in `analysis/qwen_load.json`, retain detection and its preclassification snapshot, and fail the run before publishing new clips. Retry with `--reclassify-only --qwen`. Successful reports identify effective model mode and review counts/errors.
+- Default manual-first selection requires a new confirmation for each fresh detection (including overwrite). Reuse of the persisted profile is only allowed in explicit retracking, unless forced reselection is enabled; completed detection resume/reclassification do not repeat detection.
+- Final export preserves the known action start/end for accepted and rejected candidates; source boundaries remain mandatory unless the existing cross-source policy allows otherwise. A source-limited action is recorded without altering the observed action timestamps. The observed core takes precedence over duration trimming.
+- No changes to event thresholds, routing decisions, recovery or P1/P2. Actual Windows RTX 5070 Ti Qwen execution and real-video validation remain pending.

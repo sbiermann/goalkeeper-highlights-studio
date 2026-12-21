@@ -55,3 +55,34 @@ def enforce_export_window(candidate: Candidate, manifest, duration: float, allow
         candidate.score_breakdown["trigger_window_original_start"] = old[0]
         candidate.score_breakdown["trigger_window_original_end"] = old[1]
         candidate.clip_boundary_reason = "trigger_window_repair"
+
+    # Export planning can trim context, but never silently cut the observed
+    # action. Preserve valid core bounds independently of the trigger repair.
+    # A legacy zero end is unset; zero start is valid for an action at t=0
+    # when paired with a real end. Do not rewrite the recorded action metadata.
+    action_start = candidate.action_start
+    action_end = candidate.action_end
+    core_start = (action_start if action_start is not None and math.isfinite(action_start)
+                  and 0 <= action_start <= trigger
+                  and (action_start > 0 or candidate.start == 0 or
+                       (action_end is not None and math.isfinite(action_end) and action_end > 0))
+                  else trigger)
+    core_end = (action_end if action_end is not None and math.isfinite(action_end)
+                and action_end > 0 and action_end >= trigger else trigger)
+    before_core = (candidate.start, candidate.end)
+    candidate.start = max(lo, min(candidate.start, core_start))
+    candidate.end = min(hi, max(candidate.end, core_end))
+    if before_core != (candidate.start, candidate.end):
+        candidate.score_breakdown.update(
+            action_window_repaired=1.0,
+            action_window_original_start=before_core[0],
+            action_window_original_end=before_core[1],
+        )
+        candidate.clip_boundary_reason = "action_window_repair"
+    if core_start < lo or core_end > hi:
+        # Source boundaries take precedence; make the unavoidable loss visible.
+        candidate.score_breakdown.update(
+            action_window_source_limited=1.0,
+            action_window_missing_before_seconds=max(0., lo-core_start),
+            action_window_missing_after_seconds=max(0., core_end-hi),
+        )

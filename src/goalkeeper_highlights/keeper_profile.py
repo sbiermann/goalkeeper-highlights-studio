@@ -41,6 +41,13 @@ def load_profile(path):
         return None
 
 
+def load_retrack_profile(path: Path | None, *, retrack: bool, force_reselection: bool) -> np.ndarray | None:
+    """Only explicit cached replay may reuse a recording's manual anchor."""
+    if not retrack or force_reselection:
+        return None
+    return load_profile(path)
+
+
 def save_profile(path, hist):
     if path is None:
         return

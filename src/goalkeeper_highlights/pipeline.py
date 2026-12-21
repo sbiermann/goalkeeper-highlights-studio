@@ -6,12 +6,12 @@ import shutil
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 from .models import Candidate
 from .action_windows import prepare_review_window, enforce_export_window
 from .action_localization import ActionEvidence, plan_action_clips
-from .classification import classify, refine_compact_windows
+from .classification import QwenLoadError, classify, refine_compact_windows
 from .detection import clamp_clip_windows_to_sources, detect
 from .diagnostics import create_debug_package
 from .profiling import PerformanceProfiler
@@ -62,7 +62,7 @@ def run(
         sample_interval_seconds=float(profiling_cfg.get("sample_interval_seconds", 5.0)),
         store=store,
     )
-    timings: dict[str, float | str | int] = {}
+    timings: dict[str, Any] = {}
     total_started = time.perf_counter()
     try:
         source_manifest = prepare_source_timeline(source, output, ffmpeg, ffprobe, overwrite, progress_callback)
@@ -135,13 +135,32 @@ def run(
             shutil.rmtree(visual_debug)
         for candidate in candidates:
             prepare_review_window(candidate, source_manifest, duration)
-        classification_stats = classify(
-            analysis_video, candidates, config,
-            keeper_lookup=store.keeper_box_at,
-            ball_lookup=lambda timestamp: store.ball_box_at(timestamp, minimum_confidence=float(config['keeper'].get('minimum_ball_confidence', .15))),
-            debug_dir=visual_debug if config.get("diagnostics", {}).get("enabled", True) else None,
-            progress_callback=(lambda i, n, msg: progress_callback(0.96 + 0.02*i/max(1,n), f"Qwen {i}/{n}: {msg}")) if progress_callback else None,
-        )
+        qwen_report = output / "analysis" / "qwen_load.json"
+        qwen_report.unlink(missing_ok=True)
+        try:
+            classification_stats = classify(
+                analysis_video, candidates, config,
+                keeper_lookup=store.keeper_box_at,
+                ball_lookup=lambda timestamp: store.ball_box_at(timestamp, minimum_confidence=float(config['keeper'].get('minimum_ball_confidence', .15))),
+                debug_dir=visual_debug if config.get("diagnostics", {}).get("enabled", True) else None,
+                progress_callback=(lambda i, n, msg: progress_callback(0.96 + 0.02*i/max(1,n), f"Qwen {i}/{n}: {msg}")) if progress_callback else None,
+            )
+        except QwenLoadError as exc:
+            # Detection and its preclassification snapshot are already durable.
+            # Do not publish heuristic-only clips as a successful Qwen run.
+            qwen_report.parent.mkdir(parents=True, exist_ok=True)
+            qwen_report.write_text(json.dumps(exc.report, indent=2, ensure_ascii=False), encoding="utf-8")
+            timings.update(qwen_model_load_failed=1, qwen_status="failed", qwen_load=exc.report,
+                           classification_seconds=time.perf_counter() - classification_started)
+            store.set_state("qwen_load", exc.report)
+            (qwen_report.parent / "performance.json").write_text(
+                json.dumps(timings, indent=2, ensure_ascii=False), encoding="utf-8")
+            raise RuntimeError(f"{exc}. Details: {qwen_report}. "
+                               "Cached detection retained; retry with --reclassify-only --qwen.") from exc
+        store.set_state("qwen_load", classification_stats.get("qwen_load", {"status": classification_stats.get("qwen_status", "unknown")}))
+        if "qwen_load" in classification_stats:
+            qwen_report.parent.mkdir(parents=True, exist_ok=True)
+            qwen_report.write_text(json.dumps(classification_stats["qwen_load"], indent=2, ensure_ascii=False), encoding="utf-8")
         timings["classification_seconds"] = time.perf_counter() - classification_started
         timings.update(classification_stats)
         
@@ -155,6 +174,8 @@ def run(
         for candidate in candidates:
             enforce_export_window(candidate, source_manifest, duration, bool(clips_cfg.get('allow_cross_source_clips', False)))
         store.replace_candidates(candidates)
+        timings["action_windows_repaired"] = sum(bool(c.score_breakdown.get("action_window_repaired")) for c in candidates)
+        timings["action_windows_source_limited"] = sum(bool(c.score_breakdown.get("action_window_source_limited")) for c in candidates)
 
         timings['clip_planning_seconds'] = time.perf_counter() - planning_started
         timings['recovery_cache_hits'] = store.recovery_cache_hits

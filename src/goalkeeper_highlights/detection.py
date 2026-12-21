@@ -23,7 +23,7 @@ from .profiling import PerformanceProfiler
 from .keeper_bootstrap import AutomaticGoalkeeperDetector
 from .keeper_identity import KeeperIdentity, KeeperMatch
 from .action_localization import ActionEvidence, localize_recovery
-from .keeper_profile import profile_path, load_profile, save_profile, match_profile
+from .keeper_profile import profile_path, load_retrack_profile, save_profile, match_profile
 from .detection_health import DetectionHealth
 from .keeper_appearance import _appearance_histogram, _hist_similarity, _shirt_contrast, full_clothing_visible
 
@@ -4030,7 +4030,7 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
     manual_first = selection_mode == "manual_first" and not noninteractive
     automatic_enabled = not manual_first and bool(keeper_cfg.get("automatic_initial_detection", True))
     anchor_path = profile_path(video, store) if manual_first else None
-    saved_anchor = load_profile(anchor_path) if manual_first and not keeper_cfg.get("force_manual_reselection", False) else None
+    saved_anchor = load_retrack_profile(anchor_path, retrack=retrack, force_reselection=bool(keeper_cfg.get("force_manual_reselection", False))) if manual_first else None
     bootstrap_seconds = max(0.0, float(keeper_cfg.get("bootstrap_seconds", 15.0)))
     bootstrap_max_seconds = max(bootstrap_seconds, float(keeper_cfg.get("bootstrap_max_seconds", 45.0)))
     bootstrap_recheck_seconds = max(1.0, float(keeper_cfg.get("bootstrap_recheck_seconds", 5.0)))
@@ -4325,24 +4325,25 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
                 benchmark_mode and benchmark_force_noninteractive_keeper_selection
             )
 
-            if keeper is None and identity is None and bootstrap_complete and interactive_selection_enabled and not interactive_done and persons:
+            if keeper is None and identity is None and bootstrap_complete and interactive_selection_enabled and not interactive_done and persons and (not manual_first or any(p.track_id is not None for p in persons)):
                 if progress_callback:
                     progress_callback(min(0.03, decoded.timestamp / max(duration, 1)), "Torwart auswählen" if manual_first else "Automatische Erkennung unsicher – warte auf Torwartauswahl")
                 selection_started = time.perf_counter()
                 reused_anchor = False
                 if manual_first and saved_anchor is not None:
-                    keeper = match_profile(decoded.image, persons, saved_anchor, minimum=float(keeper_cfg.get('clothing_min_part_similarity', .55)), minimum_height=int(keeper_cfg.get('clothing_minimum_height', 48)))
+                    keeper = match_profile(decoded.image, [p for p in persons if p.track_id is not None], saved_anchor, minimum=float(keeper_cfg.get('clothing_min_part_similarity', .55)), minimum_height=int(keeper_cfg.get('clothing_minimum_height', 48)))
                     reused_anchor = keeper is not None
                 if keeper is None:
-                    keeper = select_keeper(decoded.image, persons)
+                    keeper = select_keeper(decoded.image, [p for p in persons if p.track_id is not None] if manual_first else persons)
                 if manual_first and keeper is None:
                     raise RuntimeError("Manual goalkeeper selection cancelled")
-                interactive_wait_seconds += max(0.0, time.perf_counter() - selection_started)
+                if not reused_anchor:
+                    interactive_wait_seconds += max(0.0, time.perf_counter() - selection_started)
                 interactive_done = True
                 if keeper:
                     anchor = saved_anchor if reused_anchor else (
                         _appearance_histogram(decoded.image, keeper, include_socks=True) if manual_first else None)
-                    if manual_first and (anchor is None or not full_clothing_visible(decoded.image, keeper, persons, minimum_height=int(keeper_cfg.get('clothing_minimum_height', 48)))):
+                    if manual_first and (keeper.track_id is None or anchor is None or not full_clothing_visible(decoded.image, keeper, persons, minimum_height=int(keeper_cfg.get('clothing_minimum_height', 48)))):
                         interactive_done = False
                         continue  # Retry on a subsequent frame rather than save an unreliable anchor.
                     if manual_first and not reused_anchor:
@@ -4607,6 +4608,9 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
+
+    if manual_first and identity is None:
+        raise RuntimeError("No goalkeeper manually confirmed with a complete clothing profile; analysis incomplete")
 
     if store is not None:
         store.set_state("decoder_stats", {"read_recoveries": int(getattr(decoder, "read_recoveries", 0))})

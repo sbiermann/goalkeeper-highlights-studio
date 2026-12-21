@@ -1,6 +1,10 @@
 from __future__ import annotations
 
 import gc
+import logging
+import platform
+import traceback
+from importlib.metadata import PackageNotFoundError, version
 import math
 import json
 import re
@@ -221,7 +225,85 @@ def should_retry_qwen(*, confidence: float, contact: bool, parse_failed: bool, c
     return False
 
 
-def classify(video, candidates: list[Candidate], config: dict, keeper_lookup=None, progress_callback=None, ball_lookup=None, debug_dir=None) -> dict[str, float | int]:
+class QwenLoadError(RuntimeError):
+    """Visual review was requested but no compatible model could be loaded."""
+
+    def __init__(self, report: dict[str, Any]) -> None:
+        self.report = report
+        last = report["attempts"][-1]
+        super().__init__(f"Qwen model load failed ({last['mode']}): {last['error_type']}: {last['error']}")
+
+
+def _package_version(name: str) -> str:
+    try:
+        return version(name)
+    except PackageNotFoundError:
+        return "not installed"
+
+
+def load_qwen(cfg: dict[str, Any]) -> tuple[Any, Any, Any, dict[str, Any]]:
+    """Use native attention; retry without bitsandbytes if quantized loading fails."""
+    cuda = torch.cuda.is_available()
+    report: dict[str, Any] = {
+        "model": cfg["model"], "platform": platform.platform(),
+        "torch": str(torch.__version__), "cuda": torch.version.cuda,
+        "gpu": torch.cuda.get_device_name(0) if cuda else None,
+        "transformers": _package_version("transformers"),
+        "accelerate": _package_version("accelerate"),
+        "bitsandbytes": _package_version("bitsandbytes"),
+        "kernels": _package_version("kernels"),
+        "attempts": [],
+    }
+    modes = ["cuda_4bit", "cuda_fp16"] if cuda and cfg.get("use_4bit", True) else [
+        "cuda_fp16" if cuda else "cpu_fp32"]
+    for mode in modes:
+        attempt: dict[str, Any] = {"mode": mode, "attention": "eager"}
+        report["attempts"].append(attempt)
+        model = processor = None
+        started = time.perf_counter()
+        try:
+            from transformers import AutoProcessor, Qwen2_5_VLForConditionalGeneration
+            kwargs: dict[str, Any] = {
+                "device_map": {"": 0} if cuda else {"": "cpu"},
+                "low_cpu_mem_usage": True,
+                "torch_dtype": torch.float16 if cuda else torch.float32,
+                "attn_implementation": "eager",
+            }
+            # Transformers 5 exposes the optional Hub-kernel switch. Older
+            # supported releases need not understand this keyword.
+            if report["transformers"].split(".")[0].isdigit() and int(report["transformers"].split(".")[0]) >= 5:
+                kwargs["use_kernels"] = False
+                attempt["use_kernels"] = False
+            if mode == "cuda_4bit":
+                from transformers import BitsAndBytesConfig
+                kwargs["quantization_config"] = BitsAndBytesConfig(
+                    load_in_4bit=True, bnb_4bit_quant_type="nf4",
+                    bnb_4bit_use_double_quant=True,
+                    bnb_4bit_compute_dtype=torch.float16,
+                )
+            processor = AutoProcessor.from_pretrained(cfg["model"], min_pixels=256 * 28 * 28,
+                max_pixels=int(cfg.get("max_image_tokens", 384)) * 28 * 28)
+            model = Qwen2_5_VLForConditionalGeneration.from_pretrained(cfg["model"], **kwargs)
+            model.eval()
+            device = next(model.parameters()).device
+            attempt.update(status="loaded", seconds=time.perf_counter() - started)
+            report.update(status="loaded", effective_mode=mode, device=str(device))
+            return processor, model, device, report
+        except Exception as exc:
+            attempt.update(status="failed", seconds=time.perf_counter() - started,
+                           error_type=type(exc).__name__, error=str(exc),
+                           traceback=traceback.format_exc())
+            logging.getLogger(__name__).warning("Qwen load %s failed: %s: %s", mode, type(exc).__name__, exc)
+        # Release failed model/exception references before allocating again.
+        model = processor = None
+        gc.collect()
+        if cuda:
+            torch.cuda.empty_cache()
+    report["status"] = "failed"
+    raise QwenLoadError(report)
+
+
+def classify(video, candidates: list[Candidate], config: dict, keeper_lookup=None, progress_callback=None, ball_lookup=None, debug_dir=None) -> dict[str, Any]:
     cfg = config["qwen"]
     if not cfg["enabled"]:
         heuristic_started = time.perf_counter()
@@ -232,7 +314,7 @@ def classify(video, candidates: list[Candidate], config: dict, keeper_lookup=Non
             if not candidate.description:
                 candidate.description = "Mehrfach bestätigte Ballnähe zum re-identifizierten Torwart."
             candidate.quality_score = max(candidate.quality_score, candidate.heuristic_score)
-        return {"heuristic_seconds": time.perf_counter() - heuristic_started, "qwen_first_pass_seconds": 0.0, "qwen_second_pass_seconds": 0.0}
+        return {"heuristic_seconds": time.perf_counter() - heuristic_started, "qwen_first_pass_seconds": 0.0, "qwen_second_pass_seconds": 0.0, "qwen_status": "disabled"}
 
     minimum_confidence = float(cfg.get("minimum_confidence", 0.55))
     minimum_quality = float(cfg.get("minimum_quality_score", 0.48))
@@ -241,7 +323,7 @@ def classify(video, candidates: list[Candidate], config: dict, keeper_lookup=Non
     routing_cfg = cfg.get("routing", {})
     routing_enabled = bool(routing_cfg.get("enabled", True))
 
-    stats: dict[str, float | int] = {"heuristic_seconds": 0.0, "qwen_first_pass_seconds": 0.0, "qwen_second_pass_seconds": 0.0}
+    stats: dict[str, Any] = {"heuristic_seconds": 0.0, "qwen_first_pass_seconds": 0.0, "qwen_second_pass_seconds": 0.0, "qwen_status": "not_needed", "qwen_review_errors": 0, "qwen_reviews_completed": 0}
     model_loaded = False
     processor = None
     model = None
@@ -281,29 +363,13 @@ def classify(video, candidates: list[Candidate], config: dict, keeper_lookup=Non
                 continue
             # MEDIUM continues to Qwen
 
-        try:
-            if not model_loaded:
-                from transformers import AutoProcessor, BitsAndBytesConfig, Qwen2_5_VLForConditionalGeneration
-                kwargs: dict[str, Any] = {
-                    "device_map": "auto",
-                    "low_cpu_mem_usage": True,
-                    "torch_dtype": torch.float16 if torch.cuda.is_available() else torch.float32,
-                }
-                if torch.cuda.is_available() and cfg.get("use_4bit", True):
-                    kwargs["quantization_config"] = BitsAndBytesConfig(
-                        load_in_4bit=True,
-                        bnb_4bit_quant_type="nf4",
-                        bnb_4bit_use_double_quant=True,
-                        bnb_4bit_compute_dtype=torch.float16,
-                    )
-                processor = AutoProcessor.from_pretrained(cfg["model"], min_pixels=256 * 28 * 28, max_pixels=int(cfg.get("max_image_tokens", 384)) * 28 * 28)
-                model = Qwen2_5_VLForConditionalGeneration.from_pretrained(cfg["model"], **kwargs).eval()
-                device = next(model.parameters()).device
-                model_loaded = True
-        except Exception as exc:
-            stats["qwen_model_load_failed"] = 1
-            candidate.qwen_raw = str(exc)
-            break
+        if not model_loaded:
+            if progress_callback:
+                progress_callback(index, len(candidates), "lade Qwen-Modell")
+            processor, model, device, load_report = load_qwen(cfg)
+            stats.update(qwen_status="loaded", qwen_load=load_report,
+                         qwen_effective_mode=load_report["effective_mode"])
+            model_loaded = True
 
         if bool(config.get("runtime", {}).get("verbose_console", False)):
             print(f"Qwen {index}/{len(candidates)} at {candidate.trigger_time:.1f}s (category={candidate.routing_category})")
@@ -418,8 +484,9 @@ def classify(video, candidates: list[Candidate], config: dict, keeper_lookup=Non
                         qwen_quality = max(0.0, min(1.0, float(data.get("quality_score", qwen_confidence))))
                         candidate.qwen_second_pass_rescued = (not first_pass_contact) and contact
                 except Exception as retry_exc:
-                    if bool(config.get("runtime", {}).get("verbose_console", False)):
-                        print(f"  Retry failed: {retry_exc}")
+                    stats["qwen_review_errors"] += 1
+                    candidate.score_breakdown["qwen_retry_error"] = traceback.format_exc()
+                    logging.getLogger(__name__).warning("Qwen retry failed: %s", retry_exc, exc_info=True)
                 finally:
                     candidate.qwen_second_pass_seconds = time.perf_counter() - second_pass_started
                     stats["qwen_second_pass_seconds"] = float(stats["qwen_second_pass_seconds"]) + candidate.qwen_second_pass_seconds
@@ -434,10 +501,14 @@ def classify(video, candidates: list[Candidate], config: dict, keeper_lookup=Non
             candidate.score_breakdown["visual_repeated_response"] = float(repeated)
             candidate.score_breakdown["visual_validation_errors"] = data.get("validation_errors", [])
             apply_visual_decision(candidate, data, cfg, repeated=repeated)
+            stats["qwen_reviews_completed"] += 1
             if progress_callback:
                 progress_callback(index, len(candidates), f"review complete ({candidate.qwen_first_pass_seconds:.1f}s)")
 
         except Exception as exc:
+            stats["qwen_review_errors"] += 1
+            candidate.score_breakdown["qwen_review_error"] = traceback.format_exc()
+            logging.getLogger(__name__).warning("Qwen review failed: %s", exc, exc_info=True)
             if candidate.qwen_first_pass_called and candidate.qwen_first_pass_seconds == 0.0:
                 candidate.qwen_first_pass_seconds = time.perf_counter() - first_pass_started
                 stats["qwen_first_pass_seconds"] = float(stats["qwen_first_pass_seconds"]) + candidate.qwen_first_pass_seconds
@@ -463,6 +534,8 @@ def classify(video, candidates: list[Candidate], config: dict, keeper_lookup=Non
             torch.cuda.empty_cache()
         stats["qwen_cleanup_calls"] += 1
         stats["qwen_cleanup_seconds"] += time.perf_counter() - cleanup_started
+    if model_loaded:
+        stats["qwen_status"] = "review_errors" if stats["qwen_review_errors"] else "completed"
     return stats
 
 
