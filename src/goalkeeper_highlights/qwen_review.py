@@ -219,7 +219,8 @@ class ReviewGenerator:
         metadata = {"structured_output": constraint, "constraint_error": error,
                     "generated_tokens": int(suffix.shape[1]), "loop_stopped": loop,
                     "token_limit_reached": int(suffix.shape[1]) >= limit,
-                    "retry_reason": reason, "frame_count": len(images)}
+                    "retry_reason": reason, "frame_count": len(images),
+                    "image_grid_thw": inputs["image_grid_thw"].tolist() if "image_grid_thw" in inputs else None}
         if self.cfg.get("record_frame_hashes", False):
             digest = hashlib.sha256()
             for image in images:

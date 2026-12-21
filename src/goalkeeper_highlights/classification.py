@@ -55,6 +55,7 @@ def review_timestamps(candidate: Candidate, count: int) -> list[float]:
 
 def extract_frames(video, candidate: Candidate, count: int, keeper_lookup=None, ball_lookup=None, debug_dir=None) -> list[Image.Image]:
     frames: list[Image.Image] = []
+    audit = []
     current_path = None
     cap = None
     try:
@@ -73,6 +74,8 @@ def extract_frames(video, candidate: Candidate, count: int, keeper_lookup=None, 
             cap.set(cv2.CAP_PROP_POS_MSEC, local_timestamp * 1000)
             ok, frame = cap.read()
             if ok:
+                original = frame.copy() if debug_dir is not None else None
+                crop_bounds = None
                 ball = ball_lookup(float(timestamp)) if ball_lookup else None
                 if ball is not None:
                     bx1, by1, bx2, by2 = map(int, ball)
@@ -87,7 +90,9 @@ def extract_frames(video, candidate: Candidate, count: int, keeper_lookup=None, 
                     y1, y2 = max(0, y1), min(h, y2)
                     if x2 > x1 and y2 > y1:
                         pad = max(x2-x1, y2-y1)
-                        crop = frame[max(0,y1-pad):min(h,y2+pad), max(0,x1-pad):min(w,x2+pad)].copy()
+                        crop_bounds = (max(0,x1-pad), max(0,y1-pad), min(w,x2+pad), min(h,y2+pad))
+                        cx1, cy1, cx2, cy2 = crop_bounds
+                        crop = frame[cy1:cy2, cx1:cx2].copy()
                         cv2.rectangle(frame, (x1,y1), (x2,y2), (0,255,255), 2)
                         # Combine overview and detail into one bounded image.
                         scale = min((w//2)/crop.shape[1], h/crop.shape[0])
@@ -108,10 +113,26 @@ def extract_frames(video, candidate: Candidate, count: int, keeper_lookup=None, 
                 frames.append(image)
                 if debug_dir is not None:
                     debug_dir.mkdir(parents=True, exist_ok=True)
-                    image.save(debug_dir / f"{len(frames):02d}_{timestamp:.3f}.jpg", quality=88, optimize=True, subsampling=0)
+                    stem = f"{len(frames):02d}_{timestamp:.3f}"
+                    image.save(debug_dir / f"{stem}_input.png")
+                    Image.fromarray(cv2.cvtColor(original, cv2.COLOR_BGR2RGB)).save(debug_dir / f"{stem}_original.png")
+                    audit.append({"frame": len(frames), "timestamp": timestamp, "source": str(path),
+                                  "local_timestamp": local_timestamp, "decoder_position_ms": cap.get(cv2.CAP_PROP_POS_MSEC),
+                                  "trigger_offset": timestamp - candidate.trigger_time,
+                                  "keeper_box": list(map(float, box)) if box is not None else None,
+                                  "ball_box": list(map(float, ball)) if ball is not None else None,
+                                  "crop_bounds": crop_bounds, "input_size": list(image.size),
+                                  "input": f"{stem}_input.png", "original": f"{stem}_original.png"})
+            elif debug_dir is not None:
+                audit.append({"timestamp": timestamp, "source": str(path), "local_timestamp": local_timestamp, "read_failed": True})
     finally:
         if cap is not None:
             cap.release()
+    if debug_dir is not None:
+        debug_dir.mkdir(parents=True, exist_ok=True)
+        (debug_dir / "frames.json").write_text(json.dumps({"candidate_id": candidate.candidate_id,
+            "trigger": candidate.trigger_time, "action_start": candidate.action_start, "action_end": candidate.action_end,
+            "review_start": candidate.review_start, "review_end": candidate.review_end, "frames": audit}, indent=2), encoding="utf-8")
     return frames
 
 
@@ -266,8 +287,7 @@ def load_qwen(cfg: dict[str, Any]) -> tuple[Any, Any, Any, dict[str, Any]]:
     if requested != "auto":
         modes = ["cuda_" + requested]
     else:
-        modes = ["cuda_4bit", "cuda_fp16"] if cuda and cfg.get("use_4bit", True) else [
-            "cuda_fp16" if cuda else "cpu_fp32"]
+        modes = (["cuda_bf16", "cuda_4bit", "cuda_fp16"] if cfg.get("use_4bit", True) else ["cuda_bf16", "cuda_fp16"]) if cuda else ["cpu_fp32"]
     for mode in modes:
         attempt: dict[str, Any] = {"mode": mode, "attention": "eager"}
         report["attempts"].append(attempt)

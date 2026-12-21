@@ -344,7 +344,7 @@ qwen:
   minimum_quality_score: 0.48
   keep_all_candidates: false
   allow_defending_corners: true
-  use_4bit: true  # auto mode only, preserves existing CUDA FP16 fallback
+  use_4bit: true  # auto: BF16, then 4-bit, then FP16
   precision: auto
   structured_output: true
   max_new_tokens: 220

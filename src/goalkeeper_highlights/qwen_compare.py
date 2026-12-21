@@ -61,6 +61,7 @@ def compare_qwen(source: Path, output: Path, config: dict[str, Any], ffmpeg: str
             try:
                 stats = classify(
                     manifest, candidates, cfg, keeper_lookup=store.keeper_box_at,
+                    debug_dir=output / "debug" / "qwen_comparison_inputs" / precision,
                     ball_lookup=lambda timestamp: store.ball_box_at(timestamp, minimum_confidence=float(cfg["keeper"].get("minimum_ball_confidence", .15))),
                     progress_callback=(lambda i, n, msg: progress_callback(
                         (index + i/max(1, n))/len(PRECISIONS), f"Qwen {precision}: {msg}")) if progress_callback else None,

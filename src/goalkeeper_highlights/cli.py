@@ -40,6 +40,7 @@ def parser() -> argparse.ArgumentParser:
     analyze.add_argument("--reclassify-only", action="store_true", help="Reuse cached detection and regenerate clips")
     analyze.add_argument("--qwen", action=argparse.BooleanOptionalAction, default=None)
     analyze.add_argument("--qwen-precision", choices=["auto", "4bit", "fp16", "bf16"], help="Exact Qwen CUDA precision; auto retains the configured fallback")
+    analyze.add_argument("--qwen-confirmed-actions", type=Path, help="JSON file of manually labeled action windows; isolated Qwen review")
     analyze.add_argument("--qwen-compare", action="store_true", help="Compare 4-bit/FP16/BF16 on cached detection without exporting clips (requires --reclassify-only)")
     analyze.add_argument("--qwen-structured-output", action=argparse.BooleanOptionalAction, default=None,
                          help="Enable/disable constrained JSON generation")
@@ -397,6 +398,14 @@ def main() -> int:
                 for index, source_file in enumerate(ordered_sources, 1):
                     print(f"  {index}. {source_file.name}")
                 print()
+
+            if args.qwen_confirmed_actions:
+                if args.qwen_compare or args.overwrite or args.qwen is False or args.retrack_only or args.rebuild_highlights_only:
+                    raise ValueError("Confirmed-action review is isolated; do not combine with other execution modes")
+                from .qwen_manual import review_confirmed_actions
+                report = review_confirmed_actions(video, output, cfg, args.qwen_confirmed_actions, args.ffmpeg, args.ffprobe)
+                print(f"Confirmed-action review: {report}")
+                return 0
 
             if args.qwen_compare:
                 from .qwen_compare import compare_qwen

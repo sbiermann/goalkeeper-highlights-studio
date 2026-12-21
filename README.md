@@ -330,3 +330,7 @@ goalkeeper-highlights analyze "C:\videorohdaten\match" --output "C:\videoanalyse
 Der Vergleich verändert keine Kandidaten, Einzelclips oder das Gesamtvideo. Bei VRAM-/Ladefehlern wird der jeweilige Modus als fehlgeschlagen dokumentiert.
 Danach mit ausgewählter Präzision anhand desselben Detektions-Caches neu klassifizieren, z.B. `--reclassify-only --qwen --qwen-precision fp16`.
 Dieser zweite Befehl erzeugt die Clips neu. Formale Gültigkeit und eindeutige Evidenz sind nicht gleichbedeutend mit fachlicher Korrektheit.
+
+## 0.16.31 — Qwen input audit
+
+Auto precision prefers BF16, then 4-bit, then FP16 on CUDA. Explicit precision remains strict. Lossless input/original PNG pairs and frames.json record timestamps, boxes and crop bounds; comparison exports per precision. Processor grid is recorded in generation metadata. Isolated human-labelled review: `analyze VIDEO --output EXISTING --qwen-confirmed-actions labels.json`. Labels are a JSON list of objects with start, contact, end (global seconds) and expected (visible_contact, visible_corner or visible_no_contact). No cached decisions or clips are changed. Real visual verification remains pending.
