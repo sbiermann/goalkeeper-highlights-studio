@@ -137,10 +137,10 @@ def build_schema_tokenizer_data(tokenizer: Any) -> Any:
                                        use_bitmask=False, vocab_size=max(vocab) + 1)
 
 
-def schema_prefix(tokenizer_data: Any, frame_count: int) -> Any:
+def schema_prefix(tokenizer_data: Any, frame_count: int, schema: dict[str, Any] | None = None) -> Any:
     from lmformatenforcer import JsonSchemaParser, TokenEnforcer
 
-    enforcer = TokenEnforcer(tokenizer_data, JsonSchemaParser(review_schema(frame_count)))
+    enforcer = TokenEnforcer(tokenizer_data, JsonSchemaParser(review_schema(frame_count) if schema is None else schema))
 
     def prefix(batch_id: int, input_ids: Any) -> list[int]:
         return enforcer.get_allowed_tokens(input_ids.tolist()).allowed_tokens
@@ -169,7 +169,9 @@ class ReviewGenerator:
 
     def generate(self, images: list[Any], reason: str | None = None, *,
                  prompt: str | None = None, constrain: bool | None = None,
-                 input_audit: Callable[[dict[str, Any]], Any] | None = None) -> tuple[str, dict[str, Any]]:
+                 input_audit: Callable[[dict[str, Any]], Any] | None = None,
+                 image_token_budget: int | None = None,
+                 schema: dict[str, Any] | None = None) -> tuple[str, dict[str, Any]]:
         from transformers import StoppingCriteriaList
 
         content = []
@@ -178,7 +180,25 @@ class ReviewGenerator:
         content.append({"type": "text", "text": review_prompt(len(images), reason) if prompt is None else prompt})
         messages = [{"role": "user", "content": content}]
         text = self.processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
-        inputs = self.processor(text=[text], images=images, padding=True, return_tensors="pt")
+        processing: dict[str, Any] = {}
+        if image_token_budget is not None:
+            if not 256 <= image_token_budget <= 1024:
+                raise ValueError("Audit image-token budget must be 256..1024")
+            image_processor = self.processor.image_processor
+            factor = int(image_processor.patch_size)*int(image_processor.merge_size)
+            # Set the minimum as well, otherwise small native crops stay at 256
+            # tokens in both runs. This tests higher visual-token resolution;
+            # upsampling never claims to recover missing native image detail.
+            processing["images_kwargs"] = {"size": {
+                "shortest_edge": max(256, image_token_budget*2//3)*factor**2,
+                "longest_edge": image_token_budget*factor**2}}
+        inputs = self.processor(text=[text], images=images, padding=True, return_tensors="pt", **processing)
+        if image_token_budget is not None:
+            grid = inputs["image_grid_thw"].tolist()
+            merge = int(self.processor.image_processor.merge_size)
+            tokens = [t*h*w//(merge*merge) for t,h,w in grid]
+            if len(tokens) != len(images) or max(tokens) > image_token_budget:
+                raise ValueError(f"Processor ignored requested visual-token limit: {tokens}")
         audit = input_audit(inputs) if input_audit is not None else None
         inputs = {key: value.to(self.device) if hasattr(value, "to") else value for key, value in inputs.items()}
         prompt_length = inputs["input_ids"].shape[1]
@@ -191,7 +211,8 @@ class ReviewGenerator:
         error = self.constraint_error if structured else None
         if structured and self.tokenizer_data is not None:
             try:
-                prefix = schema_prefix(self.tokenizer_data, len(images))
+                prefix = (schema_prefix(self.tokenizer_data, len(images)) if schema is None
+                          else schema_prefix(self.tokenizer_data, len(images), schema))
 
                 def guarded_prefix(batch_id: int, input_ids: Any) -> list[int]:
                     try:
@@ -227,6 +248,8 @@ class ReviewGenerator:
                     "image_grid_thw": inputs["image_grid_thw"].tolist() if "image_grid_thw" in inputs else None}
         if input_audit is not None:
             metadata["processor_audit"] = audit
+        if image_token_budget is not None:
+            metadata["requested_image_tokens"] = image_token_budget
         if self.cfg.get("record_frame_hashes", False):
             digest = hashlib.sha256()
             for image in images:

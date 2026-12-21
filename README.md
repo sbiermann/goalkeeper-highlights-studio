@@ -346,3 +346,17 @@ goalkeeper-highlights analyze "C:\videorohdaten\match" --output "C:\videoanalyse
 ```
 
 By default, audit three chronological samples of the candidates eligible for visual review. To choose the exact 1-based preclassification indices from the precision comparison JSON, append `--qwen-audit-indices 1 4 7` (example only). Alternatively use `--qwen-confirmed-actions labels.json` with the audit flag for independently labeled action windows. No new detection, clip generation or precision comparison is required. Upload the resulting `debug/qwen_input_audit/run_*.zip` for visual evaluation. Free text must be reviewed by a human; an increase in decisive answers alone does not establish accuracy.
+
+## 0.16.33 — P0 evidence audit
+
+- New isolated `--qwen-evidence-audit`: select plausible ball hypotheses from all cached frame detections, keep discontinuities, competing hypotheses, insufficient support and ambiguous shoe/ball observations explainable. Never promote a tracking hypothesis to contact evidence by itself.
+- Select an evidence-supported contact-time hypothesis (explicit unverified trigger fallback, or human-labeled contact), sample densely, and use one source-bounded native union crop encompassing the confirmed goalkeeper and supported ball boxes. Keep the ordinary baseline as a reference.
+- Compare 384/768 requested image tokens on the same ROI sequence and prompt. Verify actual token grids and image hashes, report projected ball dimensions and CUDA peak allocated/reserved memory. Do not equate upsampling with recovered source detail; failed high-resolution runs are explicit.
+- Two-stage free observations and independent structured visual verification on identical processor pixels; the experimental single-action enum derives evidence/category together, preventing contradictory pairs; require cited distinct frames with coherent supported tracking for a decisive diagnostic result. Unsupported or contradictory claims remain UNKNOWN, not a rejection of the candidate. Human labels, not decisiveness, determine accuracy.
+- Content-addressed lossless processor previews (including deduplication of repeated temporal slices), report and split ZIPs (target 32 MiB). No duplicate raw source images or videos. Old input/precision audits and production pipeline remain available and unchanged in behavior. Real-video and real-GPU validation required before enabling experimental decisions in production.
+
+```powershell
+goalkeeper-highlights analyze "C:\videorohdaten\match" --output "C:\videoanalyse\existing" --reclassify-only --qwen-evidence-audit
+```
+
+By default uses the same three distributed review candidates as the V0.16.32 audit. Use `--qwen-audit-indices` to choose others, or `--qwen-confirmed-actions labels.json` for manually labeled test actions. No new detection, clip creation, or precision sweep. Upload the report and the numbered ZIP files under `debug/qwen_evidence_audit/` (all parts belong to the same run and share a report). No production gate or event threshold has been changed. A nonzero exit indicates an incomplete experiment, including an unsuccessful resolution comparison; report and available ZIPs are still useful.

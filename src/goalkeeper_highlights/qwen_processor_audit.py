@@ -10,7 +10,7 @@ import torch
 from PIL import Image
 
 
-def export_processor_images(image_processor: Any, inputs: dict[str, Any], directory: Path) -> dict[str, Any]:
+def export_processor_images(image_processor: Any, inputs: dict[str, Any], directory: Path, *, deduplicate: bool = False) -> dict[str, Any]:
     """Invert Qwen's merge-ordered flattened patches, not a second resize of the PIL input.
 
     Store a hash of the exact model-input patches and a uint8 RGB visualization of
@@ -53,8 +53,15 @@ def export_processor_images(image_processor: Any, inputs: dict[str, Any], direct
             rgb = np.rint(rgb).clip(0, 255).astype(np.uint8)
             files = []
             for frame, pixels in enumerate(rgb):
-                filename = f"{index:02d}_temporal_{frame:02d}.png"
-                Image.fromarray(pixels).save(directory / filename)
+                if deduplicate:
+                    # Identical RGB data (including Qwen's duplicated temporal
+                    # slice) gets one lossless content-addressed PNG.
+                    digest_rgb = hashlib.sha256(str(pixels.shape).encode()+pixels.tobytes()).hexdigest()
+                    filename = digest_rgb + ".png"
+                else:
+                    filename = f"{index:02d}_temporal_{frame:02d}.png"
+                if not deduplicate or not (directory / filename).is_file():
+                    Image.fromarray(pixels).save(directory / filename)
                 files.append(filename)
             rows.append({"frame": index, "grid_thw": [t,h,w], "size": [w*patch,h*patch],
                          "visual_tokens": length//(merge*merge), "pixel_values_sha256": digest,

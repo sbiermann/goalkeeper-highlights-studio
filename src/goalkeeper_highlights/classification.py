@@ -53,7 +53,8 @@ def review_timestamps(candidate: Candidate, count: int) -> list[float]:
     return sorted(values)
 
 
-def extract_frames(video, candidate: Candidate, count: int, keeper_lookup=None, ball_lookup=None, debug_dir=None, *, timestamps: list[float] | None = None) -> list[Image.Image]:
+def extract_frames(video, candidate: Candidate, count: int, keeper_lookup=None, ball_lookup=None, debug_dir=None, *, timestamps: list[float] | None = None,
+                   capture_metadata: list[dict[str, Any]] | None = None) -> list[Image.Image]:
     frames: list[Image.Image] = []
     audit = []
     current_path = None
@@ -116,6 +117,7 @@ def extract_frames(video, candidate: Candidate, count: int, keeper_lookup=None, 
                     stem = f"{len(frames):02d}_{timestamp:.3f}"
                     image.save(debug_dir / f"{stem}_input.png")
                     Image.fromarray(cv2.cvtColor(original, cv2.COLOR_BGR2RGB)).save(debug_dir / f"{stem}_original.png")
+                if debug_dir is not None or capture_metadata is not None:
                     audit.append({"frame": len(frames), "timestamp": timestamp, "source": str(path),
                                   "local_timestamp": local_timestamp, "decoder_position_ms": cap.get(cv2.CAP_PROP_POS_MSEC),
                                   "decoder_frame_index": cap.get(cv2.CAP_PROP_POS_FRAMES) - 1,
@@ -123,8 +125,9 @@ def extract_frames(video, candidate: Candidate, count: int, keeper_lookup=None, 
                                   "keeper_box": list(map(float, box)) if box is not None else None,
                                   "ball_box": list(map(float, ball)) if ball is not None else None,
                                   "crop_bounds": crop_bounds, "input_size": list(image.size),
-                                  "input": f"{stem}_input.png", "original": f"{stem}_original.png"})
-            elif debug_dir is not None:
+                                  "input": f"{stem}_input.png" if debug_dir is not None else None,
+                                  "original": f"{stem}_original.png" if debug_dir is not None else None})
+            elif debug_dir is not None or capture_metadata is not None:
                 audit.append({"timestamp": timestamp, "source": str(path), "local_timestamp": local_timestamp, "read_failed": True})
     finally:
         if cap is not None:
@@ -134,6 +137,8 @@ def extract_frames(video, candidate: Candidate, count: int, keeper_lookup=None, 
         (debug_dir / "frames.json").write_text(json.dumps({"candidate_id": candidate.candidate_id,
             "trigger": candidate.trigger_time, "action_start": candidate.action_start, "action_end": candidate.action_end,
             "review_start": candidate.review_start, "review_end": candidate.review_end, "frames": audit}, indent=2), encoding="utf-8")
+    if capture_metadata is not None:
+        capture_metadata.extend(audit)
     return frames
 
 
