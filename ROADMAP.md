@@ -196,3 +196,10 @@ Verified audit/stabilization release with last-source analysis and an explicit f
 - Catch/control-to-distribution rescue for strong contact evidence.
 - Minimum 2.5 s distribution tail after observed action end.
 - V14 complete-video export behavior preserved.
+
+## V0.16.28 — P0 identity and ball evidence
+
+- Relax pose/edge visibility gates; preserve established identity through bounded occlusion, without training from uncertain frames.
+- Admit anchor-matching clothing snapshots at the garment threshold; require repeated full-outfit evidence for new tracks.
+- Capture raw ball detections before ByteTrack using an observation-only callback; retain tracked persons.
+- P1/P2 and event classification unchanged. Real-video validation pending.

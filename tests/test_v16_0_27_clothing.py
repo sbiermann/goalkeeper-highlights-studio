@@ -70,9 +70,10 @@ def test_severe_visible_mismatch_refused_even_inside_grace():
     assert identity.last_match_reason == "clothing_visible_mismatch"
 
 
-def test_fully_unknown_visibility_keeps_continuity_without_event_confidence():
+def test_edge_visibility_preserves_confirmed_identity():
     frame, _, _, identity = setup_keeper()
-    clipped = Box(0, 10, 40, 110, .95, 0, 1)
-    match = identity.match(frame, [clipped], .1)
-    assert match is not None and match.confidence == 0.
+    occluder = Box(20, 10, 60, 110, .8, 0, 3)
+    match = identity.match(frame, [identity.last_box, occluder], .1)
+    assert match is not None and match.confidence >= .45
     assert identity.last_clothing_confirmation == 0.
+    assert identity.match(frame, [identity.last_box, occluder], 6.) is None

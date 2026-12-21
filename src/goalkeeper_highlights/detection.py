@@ -3824,6 +3824,13 @@ class _TrackRunner:
     def __init__(self, model: Any, *, yolo: dict[str, Any], device: str, fp16_enabled: bool, mode: str):
         self.model = model
         self.requested_mode = mode
+        self.raw_balls: list[Box] = []
+        # Register an observation-only callback before ByteTrack's callback.
+        # Never wrap or replace tracker methods.
+        if hasattr(model, "add_callback"):
+            model.add_callback("on_predict_postprocess_end", self._capture_raw_balls)
+            callbacks = model.callbacks["on_predict_postprocess_end"]
+            callbacks.insert(0, callbacks.pop())
         # The former optimized path touched private predictor internals. Keep the
         # config/CLI value readable but execute the same safe public path.
         self.mode = "legacy"
@@ -3839,6 +3846,11 @@ class _TrackRunner:
         if fp16_enabled:
             self.kwargs.update(_precision_kwargs(True))
 
+    def _capture_raw_balls(self, predictor: Any) -> None:
+        self.raw_balls = [box for result in predictor.results
+                          for box in boxes_from_result(result)
+                          if box.class_id == SPORTS_BALL_CLASS]
+
     def run(self, frame: np.ndarray, *, source_changed: bool) -> tuple[Any, _TrackRuntimeBreakdown]:
         # Ultralytics has no model-level source-reset API. Reset only the
         # existing tracker instances at boundaries; never replace their methods
@@ -3848,6 +3860,7 @@ class _TrackRunner:
             for tracker in getattr(predictor, "trackers", []):
                 tracker.reset()
 
+        self.raw_balls = []
         result = self.model.track(source=frame, persist=True, **self.kwargs)[0]
         # Wall time and Results.speed are measured by the caller. Legacy
         # fine-grained profiler columns remain zero (not instrumented).
@@ -4195,6 +4208,8 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
             source_bucket["source_duration"] = max(source_bucket["source_duration"], float(decoded.source_local_timestamp))
             boxes_started = time.perf_counter()
             boxes = cached[2] if retrack else box_converter(result)
+            if not retrack and track_runner.raw_balls:
+                boxes = [box for box in boxes if box.class_id != SPORTS_BALL_CLASS] + track_runner.raw_balls
             if cached_tracker is not None:
                 if source_changed:
                     cached_tracker.reset()

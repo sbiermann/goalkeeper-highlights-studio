@@ -48,6 +48,7 @@ class KeeperIdentity:
         self.clothing_references: list[np.ndarray] = []
         self.last_seen_timestamp = 0.0
         self.last_clothing_confirmation = 0.0
+        self.last_identity_confidence = 1.0
         self.source_reset_pending = False
         self.velocity = (0.0, 0.0)
         self.observation_timestamp = 0.0
@@ -116,7 +117,7 @@ class KeeperIdentity:
         # Admission is anchored permanently to the manually selected outfit.
         # Neither grace frames nor provisional/rejected tracks can train it.
         anchor_min = max(float(self.cfg.get("clothing_min_part_similarity", .55)),
-                         float(self.cfg.get("clothing_reference_admission_min", .65)))
+                         float(self.cfg.get("clothing_reference_admission_min", .55)))
         if current is None or min(clothing_scores(self.anchor_hist, current)) < anchor_min:
             return
         capacity = max(0, int(self.cfg.get("clothing_reference_count", 6)) - 1)
@@ -208,7 +209,7 @@ class KeeperIdentity:
                     failures = [v for v in visible_scores if v < threshold]
                     mild = (not unknown and len(failures) == 1
                             and failures[0] >= float(self.cfg.get("clothing_fluctuation_min_similarity", .40)))
-                    grace = float(self.cfg.get("clothing_unknown_grace_seconds", .5) if unknown
+                    grace = float(self.cfg.get("clothing_unknown_grace_seconds", 5.) if unknown
                                   else self.cfg.get("clothing_fluctuation_grace_seconds", .75))
                     # No fully eligible rival exists in this branch.
                     if (((unknown and not failures) or mild) and not self.source_reset_pending
@@ -217,9 +218,12 @@ class KeeperIdentity:
                             and 0 <= timestamp - self.last_clothing_confirmation <= grace):
                         self._observe_position(box, timestamp)
                         self.last_match_reason = "clothing_unknown_existing_track" if unknown else "clothing_fluctuation_existing_track"
-                        # With fewer than two visible garments retain continuity
-                        # only, not event evidence (zero confidence).
-                        return KeeperMatch(box, .55 if len(visible_scores) >= 2 else 0., False)
+                        # Continuity preserves an established identity, but never
+                        # trains the appearance model or confirms a new track.
+                        if len(visible_scores) >= 2 and not failures:
+                            self.last_clothing_confirmation = timestamp
+                        confidence = min(self.last_identity_confidence, .60 if visible_scores else .50)
+                        return KeeperMatch(box, confidence, False)
                     self.last_match_reason = "clothing_visible_mismatch" if failures else "clothing_visibility_unknown"
                 else:
                     self.last_match_reason = ("clothing_visibility_unknown" if any(not item[2]["clothing_visible"] for item in scored)
@@ -245,8 +249,12 @@ class KeeperIdentity:
                     self.reference_hist = current if self.reference_hist is None else cv2.addWeighted(self.reference_hist, .97, current, .03, 0)
                 self.pending_track_id, self.pending_count = None, 0
                 self.last_match_reason = "existing_track"
+                self.last_identity_confidence = exact_score
                 return KeeperMatch(exact_box, exact_score, False)
-        if score < float(self.cfg.get("reid_min_confidence", 0.62)):
+        minimum_score = float(self.cfg.get("reid_min_confidence", 0.62))
+        if self.include_socks:
+            minimum_score = .85 * float(self.cfg.get("clothing_min_part_similarity", .55))
+        if score < minimum_score:
             self.pending_track_id, self.pending_count = None, 0
             self.last_match_reason = "low_confidence"
             return None
@@ -318,7 +326,7 @@ class KeeperIdentity:
             return None
         required = max(1, int(self.cfg.get("reid_confirmation_frames", 4)))
         if long_loss:
-            if components["reference_colour"] < float(self.cfg.get("reid_long_loss_min_reference", .75)):
+            if components["reference_colour"] < float(self.cfg.get("clothing_min_part_similarity", .55) if self.include_socks else self.cfg.get("reid_long_loss_min_reference", .75)):
                 self.pending_track_id, self.pending_count = None, 0
                 self.last_match_reason = "long_loss_appearance_mismatch"
                 return None
@@ -354,6 +362,7 @@ class KeeperIdentity:
                     self.reference_hist = cv2.addWeighted(self.reference_hist, .90, current_hist, .10, 0)
             self.pending_track_id, self.pending_count = None, 0
             self.last_match_reason = "confirmed_reidentification"
+            self.last_identity_confidence = score
             return KeeperMatch(best, score, old_track != best.track_id)
         # Previously this returned `best` despite the pending identity not
         # being confirmed. Its ball interactions could generate false events.

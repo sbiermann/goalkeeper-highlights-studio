@@ -79,9 +79,10 @@ def clothing_visibility(frame: np.ndarray, box: Box, peers: list[Box], *, minimu
     imply that the visible shirt is a mismatch.
     """
     h, w = frame.shape[:2]
-    if box.height < minimum_height or box.width < 12 or box.x1 <= 1 or box.y1 <= 1 or box.x2 >= w-1 or box.y2 >= h-1:
+    if box.height < minimum_height or box.width < 8:
         return (False, False, False)
-    if not .18 <= box.width / max(box.height, 1.) <= .85:
+    # A narrow or wide pose is not itself proof of occlusion.
+    if box.x1 < 0 or box.y1 < 0 or box.x2 > w or box.y2 > h:
         return (False, False, False)
     x1, x2 = box.x1 + .25 * box.width, box.x1 + .75 * box.width
     visibility = []
@@ -93,7 +94,8 @@ def clothing_visibility(frame: np.ndarray, box: Box, peers: list[Box], *, minimu
             * max(0., min(y2, peer.y2)-max(y1, peer.y1))
             for peer in peers if peer is not box
         )
-        visibility.append(overlap <= .12 * area)
+        visibility.append(x1 >= 1 and x2 <= w-1 and y1 >= 1 and y2 <= h-1
+                          and overlap <= .12 * area)
     return (visibility[0], visibility[1], visibility[2])
 
 

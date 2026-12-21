@@ -67,6 +67,8 @@ def test_track_runner_matches_public_api_for_300_frames_and_source_reset(mode):
         result, breakdown = runner.run(frame, source_changed=(i == 0))
         boxes = boxes_from_result(result)
         assert len(boxes) == len(expected) == 3
+        assert len(runner.raw_balls) == 1
+        assert runner.raw_balls[0].track_id is None
         assert [box.class_id for box in boxes] == [box.class_id for box in expected]
         assert all(box.track_id is not None for box in boxes)
         assert model.tracker.frame_id == i+1

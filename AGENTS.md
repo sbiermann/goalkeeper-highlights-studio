@@ -357,3 +357,11 @@ The primary optimization target is recall of missed goalkeeper saves. Every succ
 - Manual clothing profiles retain an immutable anchor and bounded coherent runtime outfit references learned only from verified complete, continuous observations. Grace is bounded to an existing track; missing visibility is different from visible mismatch. Never learn from grace or provisional tracks, and require complete clothing evidence for new confirmation.
 - Export detection coverage independently of keeper/event gates per source and globally. Post-tracking counts are not raw inference counts. Warn on catastrophic gaps; do not treat a zero-highlight result as validated when coverage is poor.
 - Keep both YAML defaults identical, declare ByteTrack's lap dependency, and prefer the supported precision API. Real-video and real-GPU validation remains separate from synthetic tests.
+
+
+## V0.16.28 — P0 identity and ball evidence
+
+- Relax pose/edge visibility gates; preserve established identity through bounded occlusion, without training from uncertain frames.
+- Admit anchor-matching clothing snapshots at the garment threshold; require repeated full-outfit evidence for new tracks.
+- Capture raw ball detections before ByteTrack using an observation-only callback; retain tracked persons.
+- P1/P2 and event classification unchanged. Real-video validation pending.

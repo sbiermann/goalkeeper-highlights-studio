@@ -289,3 +289,11 @@ Qwen priorisiert Aktionsgrenzen und Triggerumgebung. Ungültige JSON-Antworten, 
 ### Performance und Diagnose (P2.1/P2.2)
 
 SQLite-Recovery-Beobachtungen werden bis zur nächsten Datenbankänderung zwischengespeichert. Qwen bereinigt den Allocator periodisch (`qwen.cleanup_interval: 8`) und nach Abschluss. `debug/action_review_audit.json` enthält Aktions-, Review- und Exportfenster, Warnungen und normalisierte visuelle Evidenz beider Durchläufe. Performance-Metriken erfassen Frame-Extraktion, Cleanup, Clip-Planung und Cache-Treffer. Die Erkennungsschwellen bleiben unverändert.
+
+
+## V0.16.28 — P0 identity and ball evidence
+
+- Relax pose/edge visibility gates; preserve established identity through bounded occlusion, without training from uncertain frames.
+- Admit anchor-matching clothing snapshots at the garment threshold; require repeated full-outfit evidence for new tracks.
+- Capture raw ball detections before ByteTrack using an observation-only callback; retain tracked persons.
+- P1/P2 and event classification unchanged. Real-video validation pending.
