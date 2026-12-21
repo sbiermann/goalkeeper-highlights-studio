@@ -5,7 +5,7 @@ import hashlib
 import json
 import logging
 import re
-from typing import Any
+from typing import Any, Callable
 
 import torch
 
@@ -167,25 +167,29 @@ class ReviewGenerator:
                 self.constraint_error = f"{type(exc).__name__}: {exc}"
                 logging.getLogger(__name__).warning("Qwen JSON constraint unavailable: %s", self.constraint_error)
 
-    def generate(self, images: list[Any], reason: str | None = None) -> tuple[str, dict[str, Any]]:
+    def generate(self, images: list[Any], reason: str | None = None, *,
+                 prompt: str | None = None, constrain: bool | None = None,
+                 input_audit: Callable[[dict[str, Any]], Any] | None = None) -> tuple[str, dict[str, Any]]:
         from transformers import StoppingCriteriaList
 
         content = []
         for index, image in enumerate(images, 1):
             content.extend([{"type": "text", "text": f"FRAME {index}:"}, {"type": "image", "image": image}])
-        content.append({"type": "text", "text": review_prompt(len(images), reason)})
+        content.append({"type": "text", "text": review_prompt(len(images), reason) if prompt is None else prompt})
         messages = [{"role": "user", "content": content}]
         text = self.processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
         inputs = self.processor(text=[text], images=images, padding=True, return_tensors="pt")
+        audit = input_audit(inputs) if input_audit is not None else None
         inputs = {key: value.to(self.device) if hasattr(value, "to") else value for key, value in inputs.items()}
         prompt_length = inputs["input_ids"].shape[1]
         stopper = GenerationLoopStopper(self.processor.tokenizer, prompt_length)
         limit = max(64, min(512, int(self.cfg.get("max_new_tokens", 220))))
         kwargs: dict[str, Any] = {"max_new_tokens": limit, "do_sample": False,
                                   "stopping_criteria": StoppingCriteriaList([stopper])}
-        constraint = "disabled" if not self.structured_requested else "unavailable"
-        error = self.constraint_error
-        if self.tokenizer_data is not None:
+        structured = self.structured_requested if constrain is None else constrain
+        constraint = "disabled" if not structured else "unavailable"
+        error = self.constraint_error if structured else None
+        if structured and self.tokenizer_data is not None:
             try:
                 prefix = schema_prefix(self.tokenizer_data, len(images))
 
@@ -221,6 +225,8 @@ class ReviewGenerator:
                     "token_limit_reached": int(suffix.shape[1]) >= limit,
                     "retry_reason": reason, "frame_count": len(images),
                     "image_grid_thw": inputs["image_grid_thw"].tolist() if "image_grid_thw" in inputs else None}
+        if input_audit is not None:
+            metadata["processor_audit"] = audit
         if self.cfg.get("record_frame_hashes", False):
             digest = hashlib.sha256()
             for image in images:

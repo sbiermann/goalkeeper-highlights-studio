@@ -15,15 +15,19 @@ class AnalysisStore:
     state are stored independently. Expensive detection can therefore be reused.
     """
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, *, read_only: bool = False) -> None:
         self.path = path
-        self.connection = sqlite3.connect(path)
+        self.connection = (sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+                           if read_only else sqlite3.connect(path))
         self._recovery_cache = None
         self._recovery_cache_changes = -1
         self.recovery_cache_hits = 0
         self.recovery_cache_misses = 0
         self.connection.row_factory = sqlite3.Row
-        self._create_schema()
+        if not read_only:
+            self._create_schema()
+        else:
+            self.connection.execute("PRAGMA query_only=ON")
 
     def _create_schema(self) -> None:
         self.connection.executescript(

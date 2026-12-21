@@ -41,6 +41,8 @@ def parser() -> argparse.ArgumentParser:
     analyze.add_argument("--qwen", action=argparse.BooleanOptionalAction, default=None)
     analyze.add_argument("--qwen-precision", choices=["auto", "4bit", "fp16", "bf16"], help="Exact Qwen CUDA precision; auto retains the configured fallback")
     analyze.add_argument("--qwen-confirmed-actions", type=Path, help="JSON file of manually labeled action windows; isolated Qwen review")
+    analyze.add_argument("--qwen-input-audit", action="store_true", help="Isolated visual input/prompt A/B on cached detection (BF16 by default)")
+    analyze.add_argument("--qwen-audit-indices", nargs="+", type=int, help="1-based preclassification candidate numbers for --qwen-input-audit; default: three distributed visual-review candidates")
     analyze.add_argument("--qwen-compare", action="store_true", help="Compare 4-bit/FP16/BF16 on cached detection without exporting clips (requires --reclassify-only)")
     analyze.add_argument("--qwen-structured-output", action=argparse.BooleanOptionalAction, default=None,
                          help="Enable/disable constrained JSON generation")
@@ -346,6 +348,15 @@ def main() -> int:
             if isinstance(diff, dict):
                 print(f"  Diff zur Baseline: {diff.get('improvement_percent', 0.0):.2f}%")
         else:
+            if args.qwen_audit_indices is not None and not args.qwen_input_audit:
+                raise ValueError("--qwen-audit-indices requires --qwen-input-audit")
+            if args.qwen_input_audit and (args.qwen_compare or args.overwrite or args.qwen is False
+                    or args.retrack_only or args.rebuild_highlights_only or args.duration is not None
+                    or args.only_last_source or args.qwen_structured_output is not None):
+                raise ValueError("Qwen input audit is isolated and controls its own output constraints")
+            if args.qwen_confirmed_actions and (args.qwen_compare or args.overwrite or args.qwen is False
+                    or args.retrack_only or args.rebuild_highlights_only or args.duration is not None):
+                raise ValueError("Confirmed-action review is isolated; do not combine with other execution modes")
             if args.reassociate_persons and not args.retrack_only:
                 raise ValueError("--reassociate-persons requires --retrack-only")
             if args.retrack_only:
@@ -398,6 +409,18 @@ def main() -> int:
                 for index, source_file in enumerate(ordered_sources, 1):
                     print(f"  {index}. {source_file.name}")
                 print()
+
+            if args.qwen_input_audit:
+                from .qwen_input_audit import audit_qwen
+                progress = TerminalProgress()
+                try:
+                    audit = audit_qwen(video, output, cfg, indices=args.qwen_audit_indices,
+                                      labels=args.qwen_confirmed_actions, ffmpeg=args.ffmpeg, ffprobe=args.ffprobe,
+                                      progress=progress.update)
+                finally:
+                    progress.close()
+                print(f"Qwen Input Audit: {audit['status']} — {audit['archive']}")
+                return int(audit["status"] != "completed")
 
             if args.qwen_confirmed_actions:
                 if args.qwen_compare or args.overwrite or args.qwen is False or args.retrack_only or args.rebuild_highlights_only:

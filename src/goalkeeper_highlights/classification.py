@@ -53,13 +53,13 @@ def review_timestamps(candidate: Candidate, count: int) -> list[float]:
     return sorted(values)
 
 
-def extract_frames(video, candidate: Candidate, count: int, keeper_lookup=None, ball_lookup=None, debug_dir=None) -> list[Image.Image]:
+def extract_frames(video, candidate: Candidate, count: int, keeper_lookup=None, ball_lookup=None, debug_dir=None, *, timestamps: list[float] | None = None) -> list[Image.Image]:
     frames: list[Image.Image] = []
     audit = []
     current_path = None
     cap = None
     try:
-        for timestamp in review_timestamps(candidate, count):
+        for timestamp in (review_timestamps(candidate, count) if timestamps is None else timestamps):
             if hasattr(video, "locate"):
                 item, local_timestamp = video.locate(float(timestamp))
                 path = item.path
@@ -118,6 +118,7 @@ def extract_frames(video, candidate: Candidate, count: int, keeper_lookup=None, 
                     Image.fromarray(cv2.cvtColor(original, cv2.COLOR_BGR2RGB)).save(debug_dir / f"{stem}_original.png")
                     audit.append({"frame": len(frames), "timestamp": timestamp, "source": str(path),
                                   "local_timestamp": local_timestamp, "decoder_position_ms": cap.get(cv2.CAP_PROP_POS_MSEC),
+                                  "decoder_frame_index": cap.get(cv2.CAP_PROP_POS_FRAMES) - 1,
                                   "trigger_offset": timestamp - candidate.trigger_time,
                                   "keeper_box": list(map(float, box)) if box is not None else None,
                                   "ball_box": list(map(float, ball)) if ball is not None else None,
