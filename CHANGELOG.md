@@ -707,3 +707,12 @@ Maintenance and quality release based on the reviewed 0.13.3 routing implementat
 - Default manual-first selection requires a new confirmation for each fresh detection (including overwrite). Reuse of the persisted profile is only allowed in explicit retracking, unless forced reselection is enabled; completed detection resume/reclassification do not repeat detection.
 - Final export preserves the known action start/end for accepted and rejected candidates; source boundaries remain mandatory unless the existing cross-source policy allows otherwise. A source-limited action is recorded without altering the observed action timestamps. The observed core takes precedence over duration trimming.
 - No changes to event thresholds, routing decisions, recovery or P1/P2. Actual Windows RTX 5070 Ti Qwen execution and real-video validation remain pending.
+
+## V0.16.30 — P0.11–P0.16: reliable visual review
+
+- Six-field JSON contract: a single evidence enum, matching category, actual image references, bounded numeric scores and short description. Derive legacy contact/corner booleans only from the validated contract. Contradictions and invalid data remain unknown.
+- Enforce schema during greedy generation through LM Format Enforcer's public core (compatible with Transformers 5.27 tokenizer relocation). Log constraint setup/callback failures and fall back explicitly to strict prompt validation. Never accept schema validity alone as visual truth.
+- Stop generated-token/punctuation loops, bound token budget, preserve raw responses and pass-specific validity/constraint/loop counters. Retry prompts address the specific failure without anchoring the next review to the prior prediction; conflicting valid passes remain unknown regardless of confidence.
+- Large FRAME labels, no timestamp on image, numbered text/image pairs and actual frame-count bounds. Timestamps remain in image filenames.
+- `--qwen-precision auto|4bit|fp16|bf16`; explicit modes never silently fall back. `--qwen-compare --reclassify-only` replays the original preclassification snapshot without YOLO or clip updates, emits `analysis/qwen_precision_comparison.json`, including first-pass image hashes and per-mode evidence/decision/error statistics. Accuracy requires human labels; no automatic choice of a different production precision.
+- P1/P2, routing eligibility, event thresholds, YOLO, tracking and clip boundaries unchanged. GPU precision-quality comparison must be run on the target machine.

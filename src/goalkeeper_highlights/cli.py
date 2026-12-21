@@ -39,6 +39,10 @@ def parser() -> argparse.ArgumentParser:
     analyze.add_argument("--retrack-only", action="store_true", help="Replay cached detections without YOLO inference")
     analyze.add_argument("--reclassify-only", action="store_true", help="Reuse cached detection and regenerate clips")
     analyze.add_argument("--qwen", action=argparse.BooleanOptionalAction, default=None)
+    analyze.add_argument("--qwen-precision", choices=["auto", "4bit", "fp16", "bf16"], help="Exact Qwen CUDA precision; auto retains the configured fallback")
+    analyze.add_argument("--qwen-compare", action="store_true", help="Compare 4-bit/FP16/BF16 on cached detection without exporting clips (requires --reclassify-only)")
+    analyze.add_argument("--qwen-structured-output", action=argparse.BooleanOptionalAction, default=None,
+                         help="Enable/disable constrained JSON generation")
     analyze.add_argument("--max-candidates", type=int)
     analyze.add_argument("--ffmpeg", default="ffmpeg")
     analyze.add_argument("--ffprobe", default="ffprobe")
@@ -222,6 +226,13 @@ def _print_summary(summary: dict[str, object]) -> None:
     if summary.get("qwen_effective_mode"):
         print(f"  Lade-Modus:          {summary['qwen_effective_mode']}")
     print(f"  Visuelle Prüfungen:  {summary.get('qwen_reviews_completed', 0)}")
+    if "qwen_valid_reviews" in summary:
+        print(f"  Gültig / eindeutig:  {summary['qwen_valid_reviews']} / {summary['qwen_decisive_reviews']}")
+        print(f"  Ungültige Antworten: {summary['qwen_invalid_reviews']}")
+        print(f"  Geänderte Entscheidungen: {summary['qwen_decisions_changed']}")
+        print(f"  Erkannte Generierungsschleifen: {summary['qwen_generation_loops']}")
+        modes = summary.get("qwen_generation_modes", {})
+        print(f"  JSON-Modi:           {modes}")
     if summary.get("qwen_review_errors"):
         print(f"  Prüfungsfehler:      {summary['qwen_review_errors']} (siehe Diagnose)")
 
@@ -347,6 +358,13 @@ def main() -> int:
                 cfg.setdefault("runtime", {})["reclassify_only"] = True
             if args.qwen is not None:
                 cfg["qwen"]["enabled"] = args.qwen
+            if args.qwen_precision is not None:
+                cfg["qwen"]["precision"] = args.qwen_precision
+            if args.qwen_structured_output is not None:
+                cfg["qwen"]["structured_output"] = args.qwen_structured_output
+            if args.qwen_compare and (not args.reclassify_only or args.qwen is False or args.qwen_precision is not None):
+                raise ValueError("--qwen-compare requires --reclassify-only, without --no-qwen or --qwen-precision")
+
             if args.max_candidates is not None:
                 cfg["clips"]["max_candidates"] = max(0, args.max_candidates)
             if args.profiling is not None:
@@ -379,6 +397,21 @@ def main() -> int:
                 for index, source_file in enumerate(ordered_sources, 1):
                     print(f"  {index}. {source_file.name}")
                 print()
+
+            if args.qwen_compare:
+                from .qwen_compare import compare_qwen
+                progress = TerminalProgress()
+                try:
+                    comparison = compare_qwen(video, output, cfg, args.ffmpeg, args.ffprobe, progress.update)
+                finally:
+                    progress.close()
+                for mode, result in comparison["modes"].items():
+                    stats = result.get("stats", {})
+                    print(f"{mode}: {result['status']}; valid={stats.get('qwen_valid_reviews', 0)}, "
+                          f"decisive={stats.get('qwen_decisive_reviews', 0)}, changes={stats.get('qwen_decisions_changed', 0)}")
+                print(f"Vergleich: {output / 'analysis' / 'qwen_precision_comparison.json'}")
+                return int(any(result["status"] in {"load_failed", "failed", "review_errors"}
+                               for result in comparison["modes"].values()))
 
             terminal_progress = None if args.verbose else TerminalProgress()
             progress = terminal_progress.update if terminal_progress else None

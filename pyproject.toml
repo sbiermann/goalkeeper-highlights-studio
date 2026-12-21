@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "goalkeeper-highlights"
-version = "0.16.29"
+version = "0.16.30"
 description = "Open-source goalkeeper video analysis with YOLO, ByteTrack, Qwen and FFmpeg"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
@@ -20,6 +20,7 @@ dependencies = [
   "accelerate>=1.2",
   "qwen-vl-utils>=0.0.10",
   "bitsandbytes>=0.45",
+  "lm-format-enforcer>=0.11.3",
   "Pillow>=10",
   "fastapi>=0.115",
   "uvicorn[standard]>=0.34",

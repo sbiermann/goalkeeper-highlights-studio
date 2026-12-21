@@ -19,6 +19,8 @@ import torch
 from PIL import Image
 
 from .models import Candidate
+from .qwen_review import (CATEGORIES, CONTACT_CATEGORIES, FIELDS, ReviewGenerator,
+                          parse_review_object, retry_reason)
 
 
 def review_timestamps(candidate: Candidate, count: int) -> list[float]:
@@ -96,9 +98,12 @@ def extract_frames(video, candidate: Candidate, count: int, keeper_lookup=None, 
                 if box is None:
                     cv2.putText(detail, 'Keeper unknown', (12, 45), cv2.FONT_HERSHEY_SIMPLEX, .8, (255,255,255), 2)
                 frame = np.concatenate((frame, detail), axis=1)
-                label = f"Image {len(frames)+1} | {timestamp:.2f}s | keeper: {'tracked' if box is not None else 'unknown'} | ball: {'detected' if ball is not None else 'unknown'}"
-                cv2.putText(frame, label, (12,35), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0,0,0), 5)
-                cv2.putText(frame, label, (12,35), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (255,255,255), 2)
+                label = f"FRAME {len(frames)+1}"
+                font_scale = max(1.0, h / 420.)
+                thickness = max(2, round(font_scale * 2))
+                (label_width, label_height), baseline = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, font_scale, thickness)
+                cv2.rectangle(frame, (0, 0), (label_width + 24, label_height + baseline + 24), (0, 0, 0), -1)
+                cv2.putText(frame, label, (12, label_height + 12), cv2.FONT_HERSHEY_SIMPLEX, font_scale, (255,255,255), thickness, cv2.LINE_AA)
                 image = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
                 frames.append(image)
                 if debug_dir is not None:
@@ -254,19 +259,31 @@ def load_qwen(cfg: dict[str, Any]) -> tuple[Any, Any, Any, dict[str, Any]]:
         "kernels": _package_version("kernels"),
         "attempts": [],
     }
-    modes = ["cuda_4bit", "cuda_fp16"] if cuda and cfg.get("use_4bit", True) else [
-        "cuda_fp16" if cuda else "cpu_fp32"]
+    requested = str(cfg.get("precision", "auto"))
+    if requested not in {"auto", "4bit", "fp16", "bf16"}:
+        raise ValueError(f"Unknown Qwen precision: {requested}")
+    report["requested_precision"] = requested
+    if requested != "auto":
+        modes = ["cuda_" + requested]
+    else:
+        modes = ["cuda_4bit", "cuda_fp16"] if cuda and cfg.get("use_4bit", True) else [
+            "cuda_fp16" if cuda else "cpu_fp32"]
     for mode in modes:
         attempt: dict[str, Any] = {"mode": mode, "attention": "eager"}
         report["attempts"].append(attempt)
         model = processor = None
         started = time.perf_counter()
         try:
+            if mode.startswith("cuda_") and not cuda:
+                raise RuntimeError(f"Requested {mode} requires CUDA")
+            if mode == "cuda_bf16" and not torch.cuda.is_bf16_supported():
+                raise RuntimeError("CUDA device does not support BF16")
             from transformers import AutoProcessor, Qwen2_5_VLForConditionalGeneration
+            dtype = torch.bfloat16 if mode == "cuda_bf16" else torch.float16 if cuda else torch.float32
             kwargs: dict[str, Any] = {
                 "device_map": {"": 0} if cuda else {"": "cpu"},
                 "low_cpu_mem_usage": True,
-                "torch_dtype": torch.float16 if cuda else torch.float32,
+                "torch_dtype": dtype,
                 "attn_implementation": "eager",
             }
             # Transformers 5 exposes the optional Hub-kernel switch. Older
@@ -316,8 +333,6 @@ def classify(video, candidates: list[Candidate], config: dict, keeper_lookup=Non
             candidate.quality_score = max(candidate.quality_score, candidate.heuristic_score)
         return {"heuristic_seconds": time.perf_counter() - heuristic_started, "qwen_first_pass_seconds": 0.0, "qwen_second_pass_seconds": 0.0, "qwen_status": "disabled"}
 
-    minimum_confidence = float(cfg.get("minimum_confidence", 0.55))
-    minimum_quality = float(cfg.get("minimum_quality_score", 0.48))
     keep_all = bool(cfg.get("keep_all_candidates", False))
 
     routing_cfg = cfg.get("routing", {})
@@ -328,11 +343,15 @@ def classify(video, candidates: list[Candidate], config: dict, keeper_lookup=Non
     processor = None
     model = None
     device = None
+    generator = None
 
     seen_responses = set()
     cleanup_interval = max(1, int(cfg.get('cleanup_interval', 8)))
     reviewed = 0
-    stats.update(qwen_cleanup_calls=0, qwen_cleanup_seconds=0.0, qwen_frame_extraction_seconds=0.0)
+    stats.update(qwen_cleanup_calls=0, qwen_cleanup_seconds=0.0, qwen_frame_extraction_seconds=0.0,
+                 qwen_valid_reviews=0, qwen_decisive_reviews=0, qwen_invalid_reviews=0,
+                 qwen_decisions_changed=0, qwen_generation_loops=0, qwen_generation_modes={},
+                 qwen_passes=0, qwen_invalid_passes=0, qwen_validation_error_counts={}, qwen_token_limit_hits=0)
     for index, candidate in enumerate(candidates, 1):
         if candidate.continuation_absorbed:
             continue
@@ -369,6 +388,7 @@ def classify(video, candidates: list[Candidate], config: dict, keeper_lookup=Non
             processor, model, device, load_report = load_qwen(cfg)
             stats.update(qwen_status="loaded", qwen_load=load_report,
                          qwen_effective_mode=load_report["effective_mode"])
+            generator = ReviewGenerator(processor, model, device, cfg)
             model_loaded = True
 
         if bool(config.get("runtime", {}).get("verbose_console", False)):
@@ -385,37 +405,15 @@ def classify(video, candidates: list[Candidate], config: dict, keeper_lookup=Non
             candidate.score_breakdown['visual_first_frame_count'] = len(images)
             if len(images) < 3:
                 raise RuntimeError("Zu wenige Frames aus dem Kandidatenclip gelesen")
-            content = [{"type": "image", "image": image} for image in images]
-            content.append({
-                "type": "text",
-                "text": (
-                    "Inspect the chronological football images. A yellow rectangle, if present, identifies the tracked goalkeeper; a green circle marks a detected ball hypothesis; the right panel is a detail view. Tracking may be wrong. "
-                    "Do not infer contact from proximity, posture or a ball passing nearby. Report only directly visible evidence. "
-                    "A defending corner requires a visible restart from the corner toward the tracked goalkeeper's goal. "
-                    "If evidence is missing or ambiguous use unknown, not a guess. "
-                    "Return a JSON object with fields: goalkeeper_contact (boolean or null), defending_corner (boolean or null), "
-                    "category (save, catch, punch, clearance, pass, goal_kick, throw, dribble, corner_kick, none, unknown), "
-                    "evidence (visible_contact, visible_corner, visible_no_contact, unknown), evidence_frames (list of image numbers printed on the supplied images only), "
-                    "confidence and quality_score (numbers from zero to one), description (specific visible observation)."
-                ),
-            })
-            messages = [{"role": "user", "content": content}]
-            text = processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
-            inputs = processor(text=[text], images=images, padding=True, return_tensors="pt")
-            inputs = {key: value.to(device) if hasattr(value, "to") else value for key, value in inputs.items()}
-            with torch.inference_mode():
-                generated = model.generate(**inputs, max_new_tokens=200, do_sample=False)
-            raw = processor.batch_decode(generated[:, inputs["input_ids"].shape[1]:], skip_special_tokens=True)[0]
-            data = decode_visual_response(raw, len(images))
+            raw, generation = generator.generate(images)
+            data = decode_review_response(raw, len(images), generation)
+            record_review_pass(candidate, "first", raw, data, generation, stats)
             contact, corner = parse_visual_evidence(data)
-            qwen_confidence = max(0.0, min(1.0, float(data.get("confidence", 0.0))))
-            qwen_quality = max(0.0, min(1.0, float(data.get("quality_score", qwen_confidence))))
+            qwen_confidence = data["confidence"]
             candidate.qwen_first_pass_seconds = time.perf_counter() - first_pass_started
-            stats["qwen_first_pass_seconds"] = float(stats["qwen_first_pass_seconds"]) + candidate.qwen_first_pass_seconds
-            del inputs, generated, images, content, messages
-            candidate.score_breakdown['visual_first_evidence'] = data.copy()
+            stats["qwen_first_pass_seconds"] += candidate.qwen_first_pass_seconds
+            del images
             first_pass_contact = contact
-            first_pass_confidence = qwen_confidence
 
             # Check if retry is needed
             retry_cfg = cfg.get("routing", {})
@@ -448,40 +446,16 @@ def classify(video, candidates: list[Candidate], config: dict, keeper_lookup=Non
                     stats['qwen_frame_extraction_seconds'] += time.perf_counter() - extraction_started
                     candidate.score_breakdown['visual_retry_frame_count'] = len(retry_images)
                     if len(retry_images) >= 3:
-                        retry_content = [{"type": "image", "image": image} for image in retry_images]
-                        retry_content.append({
-                            "type": "text",
-                            "text": (
-                                "Inspect the chronological football images. A yellow rectangle, if present, identifies the tracked goalkeeper; a green circle marks a detected ball hypothesis; the right panel is a detail view. Tracking may be wrong. "
-                    "Do not infer contact from proximity, posture or a ball passing nearby. Report only directly visible evidence. "
-                    "A defending corner requires a visible restart from the corner toward the tracked goalkeeper's goal. "
-                    "If evidence is missing or ambiguous use unknown, not a guess. "
-                    "Return a JSON object with fields: goalkeeper_contact (boolean or null), defending_corner (boolean or null), "
-                    "category (save, catch, punch, clearance, pass, goal_kick, throw, dribble, corner_kick, none, unknown), "
-                    "evidence (visible_contact, visible_corner, visible_no_contact, unknown), evidence_frames (list of image numbers printed on the supplied images only), "
-                    "confidence and quality_score (numbers from zero to one), description (specific visible observation)."
-                            ),
-                        })
-                        retry_messages = [{"role": "user", "content": retry_content}]
-                        retry_text = processor.apply_chat_template(retry_messages, tokenize=False, add_generation_prompt=True)
-                        retry_inputs = processor(text=[retry_text], images=retry_images, padding=True, return_tensors="pt")
-                        retry_inputs = {key: value.to(device) if hasattr(value, "to") else value for key, value in retry_inputs.items()}
-                        with torch.inference_mode():
-                            retry_generated = model.generate(**retry_inputs, max_new_tokens=200, do_sample=False)
-                        retry_raw = processor.batch_decode(retry_generated[:, retry_inputs["input_ids"].shape[1]:], skip_special_tokens=True)[0]
-                        retry_data = decode_visual_response(retry_raw, len(retry_images))
-                        candidate.score_breakdown["visual_retry_evidence"] = retry_data.copy()
-                        candidate.score_breakdown["visual_retry_validation_errors"] = retry_data.get("validation_errors", [])
-                        if data.get("evidence") == "unknown" or (retry_data.get("evidence") != "unknown" and retry_data["confidence"] >= data["confidence"]):
-                            if data.get("evidence") != "unknown" and retry_data.get("evidence") != data.get("evidence"):
-                                data = decode_visual_response("", len(retry_images))
-                                data["validation_errors"] = ["conflicting_passes"]
-                            else:
-                                data = retry_data
+                        reason = retry_reason(data)
+                        retry_raw, retry_generation = generator.generate(retry_images, reason)
+                        retry_data = decode_review_response(retry_raw, len(retry_images), retry_generation)
+                        record_review_pass(candidate, "retry", retry_raw, retry_data, retry_generation, stats)
+                        candidate.score_breakdown["visual_retry_validation_errors"] = retry_data["validation_errors"]
+                        data, selected_retry = choose_review(data, retry_data)
+                        if selected_retry:
                             raw = retry_raw
                         contact, corner = parse_visual_evidence(data)
-                        qwen_confidence = max(0.0, min(1.0, float(data.get("confidence", 0.0))))
-                        qwen_quality = max(0.0, min(1.0, float(data.get("quality_score", qwen_confidence))))
+                        qwen_confidence = data["confidence"]
                         candidate.qwen_second_pass_rescued = (not first_pass_contact) and contact
                 except Exception as retry_exc:
                     stats["qwen_review_errors"] += 1
@@ -500,8 +474,16 @@ def classify(video, candidates: list[Candidate], config: dict, keeper_lookup=Non
             seen_responses.add(signature)
             candidate.score_breakdown["visual_repeated_response"] = float(repeated)
             candidate.score_breakdown["visual_validation_errors"] = data.get("validation_errors", [])
+            before = (candidate.accepted, candidate.category)
             apply_visual_decision(candidate, data, cfg, repeated=repeated)
             stats["qwen_reviews_completed"] += 1
+            if data["validation_errors"]:
+                stats["qwen_invalid_reviews"] += 1
+            else:
+                stats["qwen_valid_reviews"] += 1
+                if data["evidence"] != "unknown":
+                    stats["qwen_decisive_reviews"] += 1
+            stats["qwen_decisions_changed"] += (candidate.accepted, candidate.category) != before
             if progress_callback:
                 progress_callback(index, len(candidates), f"review complete ({candidate.qwen_first_pass_seconds:.1f}s)")
 
@@ -517,8 +499,7 @@ def classify(video, candidates: list[Candidate], config: dict, keeper_lookup=Non
             candidate.qwen_raw = str(exc)
         finally:
             # Release references before periodically returning unused allocator blocks.
-            inputs = generated = images = content = messages = None
-            retry_inputs = retry_generated = retry_images = retry_content = retry_messages = None
+            images = retry_images = None
             if reviewed % cleanup_interval == 0:
                 cleanup_started = time.perf_counter()
                 gc.collect()
@@ -527,7 +508,7 @@ def classify(video, candidates: list[Candidate], config: dict, keeper_lookup=Non
                 stats["qwen_cleanup_calls"] += 1
                 stats["qwen_cleanup_seconds"] += time.perf_counter() - cleanup_started
     if model_loaded:
-        model = processor = None
+        generator = model = processor = None
         cleanup_started = time.perf_counter()
         gc.collect()
         if torch.cuda.is_available():
@@ -535,7 +516,8 @@ def classify(video, candidates: list[Candidate], config: dict, keeper_lookup=Non
         stats["qwen_cleanup_calls"] += 1
         stats["qwen_cleanup_seconds"] += time.perf_counter() - cleanup_started
     if model_loaded:
-        stats["qwen_status"] = "review_errors" if stats["qwen_review_errors"] else "completed"
+        stats["qwen_status"] = ("review_errors" if stats["qwen_review_errors"] else
+                                "no_decisive_evidence" if not stats["qwen_decisive_reviews"] else "completed")
     return stats
 
 
@@ -670,3 +652,69 @@ def decode_visual_response(raw: str, frame_count: int) -> dict:
         return normalize_visual_evidence(parse_json(raw), frame_count)
     except (ValueError, TypeError):
         return normalize_visual_evidence({"evidence": "unknown", "evidence_frames": [], "validation_errors": ["invalid_json"]}, frame_count)
+
+def decode_review_response(raw: str, frame_count: int, generation: dict[str, Any]) -> dict[str, Any]:
+    """Strict six-field contract. Derive legacy booleans only from valid evidence."""
+    def unknown(*errors: str) -> dict[str, Any]:
+        return normalize_visual_evidence({"evidence": "unknown", "evidence_frames": [],
+                                          "validation_errors": list(errors)}, frame_count)
+
+    if generation.get("loop_stopped"):
+        return unknown("generation_loop")
+    try:
+        data = parse_review_object(raw)
+    except (ValueError, TypeError):
+        return unknown("invalid_json")
+    if set(data) != set(FIELDS):
+        return unknown("invalid_schema")
+    evidence, category = data["evidence"], data["category"]
+    if not isinstance(evidence, str) or evidence not in {"visible_contact", "visible_corner", "visible_no_contact", "unknown"}:
+        return unknown("invalid_evidence")
+    if not isinstance(category, str) or category not in CATEGORIES:
+        return unknown("invalid_category")
+    expected = {"visible_contact": CONTACT_CATEGORIES, "visible_corner": ("corner_kick",),
+                "visible_no_contact": ("none",), "unknown": ("unknown",)}
+    if category not in expected[evidence]:
+        return unknown("category_contradiction")
+    if not isinstance(data["description"], str) or len(data["description"]) > 160:
+        return unknown("invalid_description")
+    frames = data["evidence_frames"]
+    if isinstance(frames, list) and all(type(n) is int for n in frames):
+        if len(frames) != len(set(frames)) or (evidence == "unknown" and frames):
+            return unknown("invalid_frame_references")
+    data["goalkeeper_contact"] = {"visible_contact": True, "visible_no_contact": False}.get(evidence)
+    data["defending_corner"] = True if evidence == "visible_corner" else False if evidence != "unknown" else None
+    return normalize_visual_evidence(data, frame_count)
+
+
+def record_review_pass(candidate: Candidate, name: str, raw: str, data: dict[str, Any],
+                       generation: dict[str, Any], stats: dict[str, Any]) -> None:
+    candidate.score_breakdown[f"visual_{name}_raw"] = raw
+    candidate.score_breakdown[f"visual_{name}_evidence"] = data.copy()
+    candidate.score_breakdown[f"visual_{name}_generation"] = generation
+    stats["qwen_generation_loops"] += bool(generation.get("loop_stopped"))
+    stats["qwen_token_limit_hits"] += bool(generation.get("token_limit_reached"))
+    stats["qwen_passes"] += 1
+    stats["qwen_invalid_passes"] += bool(data["validation_errors"])
+    for error in data["validation_errors"]:
+        counts = stats["qwen_validation_error_counts"]
+        counts[error] = counts.get(error, 0) + 1
+    modes = stats["qwen_generation_modes"]
+    mode = generation["structured_output"]
+    modes[mode] = modes.get(mode, 0) + 1
+
+
+def choose_review(first: dict[str, Any], retry: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """Any conflict between two non-unknown valid observations stays uncertain."""
+    first_known = not first["validation_errors"] and first["evidence"] != "unknown"
+    retry_known = not retry["validation_errors"] and retry["evidence"] != "unknown"
+    if first_known and retry_known and first["evidence"] != retry["evidence"]:
+        result = normalize_visual_evidence({"evidence": "unknown", "evidence_frames": [],
+                                            "validation_errors": ["conflicting_passes"]},
+                                           retry["review_frame_count"])
+        return result, True
+    if retry_known and (not first_known or retry["confidence"] >= first["confidence"]):
+        return retry, True
+    if not first_known and not retry_known and first["validation_errors"] and not retry["validation_errors"]:
+        return retry, True
+    return first, False
