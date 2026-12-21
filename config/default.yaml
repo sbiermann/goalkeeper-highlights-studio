@@ -23,6 +23,13 @@ keeper:
   clothing_min_part_similarity: 0.55
   clothing_minimum_height: 48
   clothing_unknown_grace_seconds: 0.5
+  # Only an already confirmed, spatially continuous track may use this grace.
+  clothing_fluctuation_grace_seconds: 0.75
+  clothing_fluctuation_min_similarity: 0.40
+  clothing_grace_min_continuity: 0.90
+  # Including the immutable recording anchor; learn only confirmed full outfits.
+  clothing_reference_count: 6
+  clothing_reference_admission_min: 0.65
   # Version 0.13.10 keeps collecting evidence when a recording starts after a
   # break and the goalkeeper is temporarily far away from the goal.
   automatic_initial_detection: true
@@ -84,7 +91,7 @@ keeper:
   minimum_identity_confidence: 0.45
   minimum_heuristic_score: 0.35
   reid_min_confidence: 0.62
-  # V16: new tracks require confirmation and unambiguous appearance.
+  # V16: never treat an unconfirmed/ambiguous new track as Keeper #1.
   reid_new_track_min_margin: 0.06
   reid_new_track_min_reference_similarity: 0.50
   # Provisional observations need repeated identity evidence AND a nearby ball.
@@ -97,6 +104,15 @@ keeper:
   reid_keep_confidence: 0.50
   reid_switch_margin: 0.12
   reid_pending_hysteresis_enabled: true
+  # V16.0.10: narrowly corroborate an already pending keeper with a real ball.
+  # Does not shorten confirmation or override the original identity checks.
+  reid_ball_assisted_pending_enabled: true
+  reid_ball_pending_min_score: 0.72
+  reid_ball_pending_min_reference: 0.70
+  reid_ball_pending_min_continuity: 0.90
+  reid_ball_pending_max_score_deficit: 0.02
+  reid_ball_pending_max_distance: 0.65
+  reid_ball_pending_min_separation: 0.55
   reid_pending_hysteresis_min_continuity: 0.80
   reid_pending_hysteresis_min_rival_separation: 0.50
   reid_pending_hysteresis_max_score_deficit: 0.025
@@ -123,6 +139,12 @@ clips:
     pre_seconds: 5.0
     post_seconds: 5.0
     save_post_seconds: 6.0
+  compact_action_windows:
+    enabled: true
+    max_possession_seconds: 2.0
+    max_action_seconds: 16.0
+    pre_seconds: 3.0
+    post_seconds: 3.0
   # 0.13 plans clip boundaries from the observed beginning and end of the
   # goalkeeper action. These values are context margins, not fixed windows
   # around the trigger frame.
@@ -258,6 +280,10 @@ clips:
     minimum_ball_confidence: 0.25
     minimum_dynamic_signal: 0.12
   interaction_validation:
+    # Only reject distant, undeflected, low-identity diving-save detections.
+    diving_save_max_credible_distance: 0.60
+    diving_save_min_direction_change_when_distant: 0.04
+    diving_save_distant_min_identity_confidence: 0.75
     enabled: true
     extreme_contact_frames: 80
     suspicious_contact_frames: 12
@@ -317,6 +343,7 @@ qwen:
   minimum_confidence: 0.55
   minimum_quality_score: 0.48
   keep_all_candidates: false
+  allow_defending_corners: true
   use_4bit: true
   routing:
     enabled: true
@@ -330,12 +357,15 @@ qwen:
     retry_context_before: 2.0
     retry_context_after: 2.0
     recovery_force_medium: true
+    review_uncertain_events: true
+    review_recovery_min_score: 0.25
     recovery_retry_min_confidence: 0.30
     short_action_motion_threshold: 0.30
     debug_decisions: false
 
 runtime:
   verbose_console: false
+  # The old optimized value remains accepted but uses the same public API.
   track_execution_mode: legacy
   decoder_execution_mode: prefetch
   decoder_prefetch_queue_size: 4
@@ -420,6 +450,8 @@ event_engine:
 # It does not alter acceptance or classification decisions.
 diagnostics:
   # Optional seconds of combined video for focused troubleshooting.
+  minimum_person_detection_fraction: 0.10
+  maximum_no_person_gap_seconds: 15.0
   keeper_identity_trace_centers: []
   keeper_identity_trace_radius_seconds: 15.0
   enabled: true

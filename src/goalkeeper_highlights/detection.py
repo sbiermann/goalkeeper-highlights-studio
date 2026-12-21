@@ -3,6 +3,7 @@ from __future__ import annotations
 import gc
 import hashlib
 import importlib.util
+import logging
 import math
 import platform
 import time
@@ -23,6 +24,7 @@ from .keeper_bootstrap import AutomaticGoalkeeperDetector
 from .keeper_identity import KeeperIdentity, KeeperMatch
 from .action_localization import ActionEvidence, localize_recovery
 from .keeper_profile import profile_path, load_profile, save_profile, match_profile
+from .detection_health import DetectionHealth
 from .keeper_appearance import _appearance_histogram, _hist_similarity, _shirt_contrast, full_clothing_visible
 
 # v0.13.11: Helper to detect controlled goalkeeper releases (punts, throws, rolls, passes)
@@ -3805,10 +3807,26 @@ class _TrackRuntimeBreakdown:
     framework_other_ms: float = 0.0
 
 
+def _precision_kwargs(fp16_enabled: bool, *, explicit_fp32: bool = False) -> dict[str, Any]:
+    """Use the installed Ultralytics precision API, retaining older 8.4 support."""
+    from ultralytics.cfg import DEFAULT_CFG_DICT
+
+    if not fp16_enabled and not explicit_fp32:
+        return {}
+    if "quantize" in DEFAULT_CFG_DICT:
+        return {"quantize": 16 if fp16_enabled else 32}
+    return {"half": fp16_enabled}
+
+
 class _TrackRunner:
+    """Track only through YOLO.track; timing must never mutate library callbacks."""
+
     def __init__(self, model: Any, *, yolo: dict[str, Any], device: str, fp16_enabled: bool, mode: str):
         self.model = model
-        self.mode = mode if mode in {"legacy", "optimized"} else "optimized"
+        self.requested_mode = mode
+        # The former optimized path touched private predictor internals. Keep the
+        # config/CLI value readable but execute the same safe public path.
+        self.mode = "legacy"
         self.kwargs = {
             "tracker": yolo["tracker"],
             "classes": [PERSON_CLASS, SPORTS_BALL_CLASS],
@@ -3819,147 +3837,21 @@ class _TrackRunner:
             "verbose": False,
         }
         if fp16_enabled:
-            self.kwargs["half"] = True
-        self._callback_accum_ms = 0.0
-        self._callback_event_ms: dict[str, float] = {}
-        self._callback_event_calls: dict[str, int] = {}
-        self._tracker_update_accum_ms = 0.0
-        self._callback_wrapped = False
-        self._predictor_initialized = False
-        self._last_callback_calls: dict[str, int] = {}
-        self._last_callback_ms: dict[str, float] = {}
-
-    def _wrap_tracker_updates(self) -> None:
-        predictor = getattr(self.model, "predictor", None)
-        trackers = getattr(predictor, "trackers", None)
-        if not trackers:
-            return
-        for tracker in trackers:
-            if getattr(tracker, "_gh_update_wrapped", False):
-                continue
-            original = tracker.update
-
-            def wrapped_update(*args, __orig=original, **kwargs):
-                started = time.perf_counter()
-                out = __orig(*args, **kwargs)
-                self._tracker_update_accum_ms += (time.perf_counter() - started) * 1000.0
-                return out
-
-            tracker.update = wrapped_update
-            setattr(tracker, "_gh_update_wrapped", True)
-
-    def _wrap_callbacks(self) -> None:
-        if self._callback_wrapped:
-            return
-        callbacks = getattr(self.model, "callbacks", None)
-        if not isinstance(callbacks, dict):
-            return
-        for event_name, items in callbacks.items():
-            if not isinstance(items, list):
-                continue
-            for idx, callback in enumerate(items):
-                if getattr(callback, "_gh_timing_wrapped", False):
-                    continue
-                if str(event_name) not in {
-                    "on_predict_start",
-                    "on_predict_batch_start",
-                    "on_predict_postprocess_end",
-                    "on_predict_batch_end",
-                    "on_predict_end",
-                }:
-                    continue
-
-                event_key = str(event_name)
-
-                def wrapped_cb(*args, __cb=callback, __event=event_key, **kwargs):
-                    started = time.perf_counter()
-                    out = __cb(*args, **kwargs)
-                    elapsed_ms = (time.perf_counter() - started) * 1000.0
-                    self._callback_accum_ms += elapsed_ms
-                    self._callback_event_ms[__event] = self._callback_event_ms.get(__event, 0.0) + elapsed_ms
-                    self._callback_event_calls[__event] = self._callback_event_calls.get(__event, 0) + 1
-                    return out
-
-                setattr(wrapped_cb, "_gh_timing_wrapped", True)
-                items[idx] = wrapped_cb
-        self._callback_wrapped = True
+            self.kwargs.update(_precision_kwargs(True))
 
     def run(self, frame: np.ndarray, *, source_changed: bool) -> tuple[Any, _TrackRuntimeBreakdown]:
-        self._callback_accum_ms = 0.0
-        self._callback_event_ms = {}
-        self._callback_event_calls = {}
-        self._tracker_update_accum_ms = 0.0
-
-        # Persistence is captured by Ultralytics callbacks at registration.
-        # Reset explicitly at source boundaries, never register persist=False.
+        # Ultralytics has no model-level source-reset API. Reset only the
+        # existing tracker instances at boundaries; never replace their methods
+        # or re-register callbacks with a different persist setting.
         if source_changed:
             predictor = getattr(self.model, "predictor", None)
             for tracker in getattr(predictor, "trackers", []):
                 tracker.reset()
 
-        track_started = time.perf_counter()
-        if self.mode == "legacy":
-            result = self.model.track(source=frame, persist=True, **self.kwargs)[0]
-            self._wrap_callbacks()
-            self._wrap_tracker_updates()
-        else:
-            if source_changed or not self._predictor_initialized or getattr(self.model, "predictor", None) is None:
-                result = self.model.track(source=frame, persist=True, **self.kwargs)[0]
-                self._predictor_initialized = True
-                self._wrap_callbacks()
-                self._wrap_tracker_updates()
-            else:
-                self._wrap_callbacks()
-                predictor = self.model.predictor
-                results = predictor(source=frame, stream=False)
-                result = results[0]
-                self._wrap_tracker_updates()
-        track_wall_ms = (time.perf_counter() - track_started) * 1000.0
-
-        callback_ms = max(0.0, self._callback_accum_ms)
-        callback_predict_start_ms = max(0.0, self._callback_event_ms.get("on_predict_start", 0.0))
-        callback_batch_start_ms = max(0.0, self._callback_event_ms.get("on_predict_batch_start", 0.0))
-        callback_postprocess_end_ms = max(0.0, self._callback_event_ms.get("on_predict_postprocess_end", 0.0))
-        callback_batch_end_ms = max(0.0, self._callback_event_ms.get("on_predict_batch_end", 0.0))
-        callback_predict_end_ms = max(0.0, self._callback_event_ms.get("on_predict_end", 0.0))
-        callback_known_ms = (
-            callback_predict_start_ms
-            + callback_batch_start_ms
-            + callback_postprocess_end_ms
-            + callback_batch_end_ms
-            + callback_predict_end_ms
-        )
-        callback_other_ms = max(0.0, callback_ms - callback_known_ms)
-        callback_dispatch_ms = max(0.0, track_wall_ms - callback_ms)
-
-        predictor_pre_ms = max(0.0, callback_predict_start_ms + callback_batch_start_ms)
-        pre_source_setup_ms = callback_predict_start_ms
-        pre_batch_prepare_ms = callback_batch_start_ms
-        pre_other_ms = max(0.0, predictor_pre_ms - pre_source_setup_ms - pre_batch_prepare_ms)
-        predictor_post_ms = max(0.0, callback_postprocess_end_ms + callback_batch_end_ms + callback_predict_end_ms)
-        tracker_update_ms = max(0.0, self._tracker_update_accum_ms)
-        self._last_callback_calls = dict(self._callback_event_calls)
-        self._last_callback_ms = dict(self._callback_event_ms)
-        return result, _TrackRuntimeBreakdown(
-            callback_ms=callback_ms,
-            callback_dispatch_ms=callback_dispatch_ms,
-            callback_predict_start_ms=callback_predict_start_ms,
-            callback_batch_start_ms=callback_batch_start_ms,
-            callback_postprocess_end_ms=callback_postprocess_end_ms,
-            callback_batch_end_ms=callback_batch_end_ms,
-            callback_predict_end_ms=callback_predict_end_ms,
-            callback_other_ms=callback_other_ms,
-            predictor_pre_ms=predictor_pre_ms,
-            pre_source_setup_ms=pre_source_setup_ms,
-            pre_batch_prepare_ms=pre_batch_prepare_ms,
-            pre_other_ms=pre_other_ms,
-            predictor_post_ms=predictor_post_ms,
-            tracker_update_ms=tracker_update_ms,
-            result_build_ms=0.0,
-            result_wrap_ms=0.0,
-            ultralytics_misc_ms=0.0,
-            framework_other_ms=0.0,
-        )
+        result = self.model.track(source=frame, persist=True, **self.kwargs)[0]
+        # Wall time and Results.speed are measured by the caller. Legacy
+        # fine-grained profiler columns remain zero (not instrumented).
+        return result, _TrackRuntimeBreakdown()
 
 
 def detect(video, duration: float, config: dict, store=None, progress_callback: ProgressCallback | None = None, profiler: PerformanceProfiler | None = None) -> list[Candidate]:
@@ -4059,7 +3951,7 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
             if not engine_cached:
                 build_started = time.perf_counter()
                 exporter = YOLO(str(model_path))
-                exported = exporter.export(format="engine", imgsz=int(yolo["image_size"]), half=bool(effective_fp16), device=str(device), verbose=False)
+                exported = exporter.export(format="engine", imgsz=int(yolo["image_size"]), device=str(device), verbose=False, **_precision_kwargs(effective_fp16, explicit_fp32=True))
                 exported_path = Path(str(exported))
                 if exported_path != engine_path:
                     engine_path.parent.mkdir(parents=True, exist_ok=True)
@@ -4088,7 +3980,7 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
             if not engine_cached:
                 build_started = time.perf_counter()
                 exporter = YOLO(str(model_path))
-                exported = exporter.export(format="onnx", imgsz=int(yolo["image_size"]), half=bool(effective_fp16), device=str(device), verbose=False)
+                exported = exporter.export(format="onnx", imgsz=int(yolo["image_size"]), device=str(device), verbose=False, **_precision_kwargs(effective_fp16, explicit_fp32=True))
                 exported_path = Path(str(exported))
                 if exported_path != onnx_path:
                     onnx_path.parent.mkdir(parents=True, exist_ok=True)
@@ -4103,21 +3995,6 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
 
         warmup_started = time.perf_counter()
         warmup_frame = np.zeros((max(16, int(yolo["image_size"])), max(16, int(yolo["image_size"])), 3), dtype=np.uint8)
-        warmup_kwargs: dict[str, Any] = {
-            "source": warmup_frame,
-            "persist": False,
-            "tracker": yolo["tracker"],
-            "classes": [PERSON_CLASS, SPORTS_BALL_CLASS],
-            "conf": float(yolo["confidence"]),
-            "iou": float(yolo["iou"]),
-            "imgsz": int(yolo["image_size"]),
-            "device": device,
-            "verbose": False,
-        }
-        if effective_fp16:
-            warmup_kwargs["half"] = True
-        _ = model.track(**warmup_kwargs)
-        warmup_seconds = time.perf_counter() - warmup_started
         track_runner = _TrackRunner(
             model,
             yolo=yolo,
@@ -4125,6 +4002,10 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
             fp16_enabled=effective_fp16,
             mode=track_execution_mode,
         )
+        # Warm up through exactly the same persistent API. The first real
+        # frame resets tracker state, so no warmup observations leak into play.
+        track_runner.run(warmup_frame, source_changed=False)
+        warmup_seconds = time.perf_counter() - warmup_started
     if store is not None:
         store.save_video(path=Path(video.source_path) if hasattr(video, "source_path") else Path(video), duration=duration, fps=decoder.fps, width=decoder.width, height=decoder.height, frame_count=decoder.frame_count, decoder=config.get("decoder", {}).get("backend", "pyav"))
 
@@ -4162,8 +4043,6 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
     detection_buffer: list[tuple] = []
     frame_buffer: list[tuple] = []
     processed_frames = 0
-    callback_counts: dict[str, int] = {}
-    callback_ms_map: dict[str, float] = {}
     minimum_ball_confidence = float(keeper_cfg.get("minimum_ball_confidence", 0.15))
     minimum_identity_confidence = float(keeper_cfg.get("minimum_identity_confidence", 0.45))
     event_cfg = config.get("event_engine", {})
@@ -4171,8 +4050,14 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
     corner_detector = DefensiveCornerDetector(event_cfg.get("defensive_corners", {}), decoder.width, decoder.height, duration)
     current_source_index: int | None = None
     source_stats: dict[int, dict[str, Any]] = {}
+    detection_stats: dict[int, DetectionHealth] = {}
     # Diagnostic-only: targeted frames near known failures; no classifier changes.
     trace_cfg = config.get("diagnostics", {}) or {}
+    health_options = {
+        "minimum_person_fraction": max(0., min(1., float(trace_cfg.get("minimum_person_detection_fraction", .10)))),
+        "max_no_person_seconds": max(1., float(trace_cfg.get("maximum_no_person_gap_seconds", 15.))),
+    }
+    warned_sources: set[int] = set()
     trace_centers = [float(value) for value in trace_cfg.get("keeper_identity_trace_centers", [])]
     trace_radius = max(0.0, float(trace_cfg.get("keeper_identity_trace_radius_seconds", 12.0)))
     identity_trace: list[dict[str, Any]] = []
@@ -4303,8 +4188,6 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
             track_breakdown.ultralytics_misc_ms = track_ultralytics_misc_ms
             track_breakdown.framework_other_ms = track_ultralytics_misc_ms
             track_framework_other_ms = track_breakdown.framework_other_ms
-            callback_counts = {} if retrack else dict(track_runner._last_callback_calls)
-            callback_ms_map = {} if retrack else dict(track_runner._last_callback_ms)
             processed_frames += 1
             source_bucket["frames_decoded"] += 1
             source_bucket["frames_sampled"] += 1
@@ -4318,6 +4201,16 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
                 boxes = cached_tracker.update(decoded.image, boxes, decoded.timestamp)
                 store.update_cached_person_ids(decoded.frame_index, boxes)
             boxes_from_result_ms = (time.perf_counter() - boxes_started) * 1000.0
+            if decoded.source_index not in detection_stats:
+                detection_stats[decoded.source_index] = DetectionHealth()
+            counts = detection_stats[decoded.source_index]
+            counts.observe(decoded.timestamp, boxes, minimum_ball_confidence)
+            if (verbose_console and decoded.source_index not in warned_sources
+                    and counts.longest_no_person_seconds >= health_options["max_no_person_seconds"]):
+                logging.getLogger(__name__).warning(
+                    "Sustained gap without person detections in source %s (%.1fs); inspect tracking/source.",
+                    decoded.source_index, counts.longest_no_person_seconds)
+                warned_sources.add(decoded.source_index)
             persons = [b for b in boxes if b.class_id == PERSON_CLASS]
             balls = [b for b in boxes if b.class_id == SPORTS_BALL_CLASS and b.confidence >= minimum_ball_confidence]
             genuine_balls = list(balls)
@@ -4730,10 +4623,12 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
                 "onnxruntime_version": onnxruntime_version,
                 "onnx_execution_provider": onnx_execution_provider,
                 "python_version": platform.python_version(),
-                "track_execution_mode": track_execution_mode,
+                "requested_track_execution_mode": track_execution_mode,
+                "track_execution_mode": "cached" if retrack else track_runner.mode,
+                "track_internal_timing_available": False,
                 "decoder_execution_mode": decoder_execution_mode,
-                "track_callback_last_calls": callback_counts,
-                "track_callback_last_ms": callback_ms_map,
+                "track_callback_last_calls": {},
+                "track_callback_last_ms": {},
             },
         )
         for item in source_stats.values():
@@ -4743,6 +4638,29 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
         bootstrap_result["reidentification_count"] = reid_count
         bootstrap_result["mean_tracking_confidence"] = float(np.mean(reid_confidences))
         bootstrap_result["median_tracking_confidence"] = float(np.median(reid_confidences))
+    detection_summary: dict[str, dict] = {}
+    overall = DetectionHealth()
+    count_fields = ("frames", "person_detections", "tracked_person_detections", "ball_detections",
+                    "tracked_ball_detections", "qualified_ball_detections", "person_frames", "tracked_person_frames",
+                    "ball_frames", "qualified_ball_frames", "empty_frames")
+    for index, counts in sorted(detection_stats.items()):
+        source_health = counts.summary(**health_options)
+        source_stats[index]["detection_health"] = source_health
+        detection_summary[str(index)] = source_health
+        for field in count_fields:
+            setattr(overall, field, getattr(overall, field) + getattr(counts, field))
+        overall.longest_no_person_seconds = max(overall.longest_no_person_seconds, counts.longest_no_person_seconds)
+    detection_health = overall.summary(**health_options)
+    detection_health["sources"] = detection_summary
+    detection_health["input"] = "cached_detections" if retrack else "live_tracking"
+    bootstrap_result["detection_health"] = detection_health
+    # Retain source-specific warnings even when other sources are healthy.
+    for index, source_health in detection_summary.items():
+        if source_health["warning"]:
+            logging.getLogger(__name__).warning("Detection health – source %s: %s", index, source_health["warning"])
+    if not detection_summary and detection_health["warning"]:
+        logging.getLogger(__name__).warning("%s", detection_health["warning"])
+
     from .identity_health import summarize_identity_health
     health = summarize_identity_health(identity_health, float(trace_cfg.get("minimum_confirmed_keeper_fraction", .05)))
     bootstrap_result["identity_health"] = health
@@ -4756,6 +4674,7 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
         store.set_state("source_diagnostics", ordered_source_stats)
         store.set_state("keeper_identity_trace", identity_trace)
         store.set_state("keeper_identity_health", health)
+        store.set_state("detection_health", detection_health)
     if reid_count:
         if verbose_console:
             print(f"Keeper tracking summary: Keeper #1 re-identified {reid_count}x, median confidence {bootstrap_result.get('median_tracking_confidence', 0.0):.2f}")
@@ -4871,7 +4790,9 @@ def detect(video, duration: float, config: dict, store=None, progress_callback: 
                 "backend_warmup_seconds": warmup_seconds,
                 "cuda_available": cuda_available,
                 "device": str(device),
-                "track_execution_mode": track_execution_mode,
+                "requested_track_execution_mode": track_execution_mode,
+                "track_execution_mode": "cached" if retrack else track_runner.mode,
+                "track_internal_timing_available": False,
             },
         )
     # Acceptance is decided by GoalkeeperEventEngine using the threshold of the

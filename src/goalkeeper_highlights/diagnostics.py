@@ -142,6 +142,8 @@ def create_debug_package(output: Path, candidates: list[Candidate], timings: dic
     # V16.0.2: decision-boundary trace, not just final persisted keeper track.
     health = get_state("keeper_identity_health", {}) or {}
     (debug_dir / "keeper_identity_health.json").write_text(json.dumps(health, indent=2, ensure_ascii=False), encoding="utf-8")
+    detection_health = get_state("detection_health", {}) or {}
+    (debug_dir / "detection_health.json").write_text(json.dumps(detection_health, indent=2, ensure_ascii=False), encoding="utf-8")
     identity_trace = get_state("keeper_identity_trace", []) or []
     (debug_dir / "keeper_identity_decision_trace.json").write_text(
         json.dumps(identity_trace, indent=2, ensure_ascii=False), encoding="utf-8"
@@ -205,6 +207,7 @@ def create_debug_package(output: Path, candidates: list[Candidate], timings: dic
 This archive intentionally contains no video files.
 
 Missed-save investigation order:
+0. detection_health.json and keeper_identity_health.json (coverage checks)
 1. suspicious_windows.json
 2. recovery_candidates.json
 3. candidate_pipeline_trace.json (complete id/parent based lineage)

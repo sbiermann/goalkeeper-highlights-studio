@@ -68,7 +68,7 @@ def parser() -> argparse.ArgumentParser:
     benchmark.add_argument("--start", type=float, default=0.0)
     benchmark.add_argument("--baseline", type=Path, help="Path to baseline benchmark.json for before/after diff")
     benchmark.add_argument("--fp16", action=argparse.BooleanOptionalAction, default=False, help="Enable YOLO FP16 for controlled A/B benchmark")
-    benchmark.add_argument("--track-path", choices=["legacy", "optimized"], default="legacy", help="Select model.track execution path for overhead A/B")
+    benchmark.add_argument("--track-path", choices=["legacy", "optimized"], default="legacy", help="Tracking path (optimized is a compatibility alias for the public legacy path)")
     benchmark.add_argument("--decoder-mode", choices=["legacy", "prefetch"], default="prefetch", help="Select OpenCV decoder execution mode for A/B benchmark")
     benchmark.add_argument("--decoder-prefetch-queue-size", type=int, default=4, help="Bounded queue size for decoder prefetch mode")
     benchmark.add_argument("--imgsz", type=int, help="Override YOLO inference image size for benchmark run")

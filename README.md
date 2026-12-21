@@ -1,12 +1,18 @@
 # Goalkeeper Highlights Studio
 
-**Version 0.16.26 (V16.0.26) – Entwicklungsstand**
+**Version 0.16.27 (V16.0.27) – Entwicklungsstand**
 
 ### Torwartauswahl
 
 `keeper.selection_mode: manual_first` öffnet die Auswahl beim ersten Frame mit Personendetektionen. Das bestätigte Farbprofil (Trikot, Hose, Stutzen) wird in `.keeper_profiles` neben dem Ausgabeordner gespeichert und bei eindeutiger Übereinstimmung wiederverwendet. `keeper.force_manual_reselection: true` erzwingt eine neue Auswahl. Alternativen: `automatic` und `automatic_with_fallback`. Nichtinteraktive Benchmarks behalten den automatischen Modus.
 
-Automatisierte Tests erfolgreich; die erneute Validierung mit realen Spielaufnahmen läuft. Die vollständige Versionshistorie steht im [CHANGELOG](CHANGELOG.md).
+Kurzzeitige Farbabweichungen einzelner Kleidungsstücke oder verdeckte Regionen dürfen einen bereits bestätigten, räumlich kontinuierlichen Track nur begrenzt erhalten (0,75 s bzw. 0,5 s). Neue Tracks benötigen weiterhin ein vollständiges plausibles Outfit und wiederholte Bestätigung. Während der Aufnahme werden bis zu sechs zusammengehörige Referenzen aus bestätigten Beobachtungen gehalten; das gespeicherte manuelle Profil bleibt unverändert.
+
+### Tracking und Diagnose
+
+V16.0.27 verwendet ausschließlich `model.track(..., persist=True)` einschließlich Warmup, ohne Änderungen an Ultralytics-Callbacks oder Tracker-Methoden. `runtime.track_execution_mode: optimized` bleibt ein Kompatibilitätsalias für `legacy`. Die internen Timing-Felder sind nicht mehr separat instrumentiert; Wall-Time und YOLO-Zeiten bleiben verfügbar. `debug/detection_health.json` enthält Personen-/Ball-Zahlen nach dem Tracker, Abdeckung, Anzahl der Objekte mit Track-ID und Warnungen pro Quelle. Für einen Vergleich nach dem Fix bitte mit `--overwrite` neu analysieren, nicht `--retrack-only` oder `--reclassify-only` verwenden.
+
+Die synthetischen Regressionstests decken reale ByteTrack-Callbacks ab; die erneute Validierung mit realen Spielaufnahmen steht aus. Die vollständige Versionshistorie steht im [CHANGELOG](CHANGELOG.md).
 
 Lokale CLI-Anwendung zur automatischen Erkennung und Erstellung von Torwart-Highlights aus Fußballvideos. Die Pipeline kombiniert YOLO11 (Ultralytics), ByteTrack, eine zeitbasierte Ereignislogik, SQLite, FFmpeg und optional Qwen-Vision-Modelle.
 

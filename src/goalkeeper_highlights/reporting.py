@@ -93,7 +93,33 @@ def _write_analysis(output: Path, candidates: list[Candidate], timings: dict | N
         stabilized_confidence = _score(float(keeper_detection.get("stabilized_confidence", keeper_detection.get("confidence", 0))))
         reid_count = int(keeper_detection.get("reidentification_count", 0))
         method = html.escape(str(keeper_detection.get("method", "unknown")))
-        page = f"""<!doctype html><html lang=de><meta charset=utf-8><title>Automatische Torwarterkennung</title><style>body{{font-family:system-ui;background:#0d1117;color:#eee;padding:30px}}.card{{background:#161b22;border:1px solid #30363d;border-radius:14px;padding:20px;max-width:1400px;overflow:auto}}table{{border-collapse:collapse;width:100%}}th,td{{padding:9px;border-bottom:1px solid #30363d;text-align:left;white-space:nowrap}}</style><div class=card><h1>Automatische Torwarterkennung</h1><p><b>Keeper #1:</b> ByteTrack {selected} · Startkonfidenz {initial_confidence} · stabilisierte Konfidenz {stabilized_confidence} · Re-Identifikationen {reid_count} · Methode {method}</p><p>Die fachliche Identität <b>Keeper #1</b> bleibt auch bei späteren ByteTrack-Wechseln stabil. Die Spalten „Beitrag“ zeigen den gewichteten Anteil am Gesamtscore.</p><table><thead><tr><th>Rang</th><th>ByteTrack</th><th>Gesamt</th><th>Trikot</th><th>Beitrag</th><th>Kameranähe</th><th>Beitrag</th><th>Torbereich</th><th>Beitrag</th><th>Bewegung</th><th>Beitrag</th><th>Ballkontakt</th><th>Beitrag</th></tr></thead><tbody>{rows}</tbody></table></div></html>"""
+        coverage = ""
+        detection_health = keeper_detection.get("detection_health", {})
+        identity_health = keeper_detection.get("identity_health", {})
+        if detection_health:
+            coverage += (
+                f'<h2>Erkennungsabdeckung (nach Tracking)</h2><p>'
+                f'Personen-Frames: {float(detection_health.get("person_frame_fraction", 0.)):.1%} · '
+                f'Personen: {int(detection_health.get("person_detections", 0))} · '
+                f'Bälle: {int(detection_health.get("ball_detections", 0))} · '
+                f'Bälle über Konfidenzschwelle: {int(detection_health.get("qualified_ball_detections", 0))}</p>'
+            )
+            for source, health in detection_health.get("sources", {}).items():
+                if health.get("warning"):
+                    coverage += f'<p>Quelle {html.escape(str(source))}: {html.escape(str(health["warning"]))}</p>'
+            if detection_health.get("warning"):
+                coverage += f'<p>{html.escape(str(detection_health["warning"]))}</p>'
+        if identity_health:
+            coverage += (
+                f'<p>Bestätigte Keeper-Frames: {float(identity_health.get("confirmed_fraction", 0.)):.1%} · '
+                f'{html.escape(str(identity_health.get("warning", "")))}</p>'
+            )
+            reasons = identity_health.get("reasons", {})
+            if reasons:
+                coverage += '<ul>' + ''.join(
+                    f'<li>{html.escape(str(reason))}: {int(count)}</li>' for reason, count in sorted(reasons.items())
+                ) + '</ul>'
+        page = f"""<!doctype html><html lang=de><meta charset=utf-8><title>Automatische Torwarterkennung</title><style>body{{font-family:system-ui;background:#0d1117;color:#eee;padding:30px}}.card{{background:#161b22;border:1px solid #30363d;border-radius:14px;padding:20px;max-width:1400px;overflow:auto}}table{{border-collapse:collapse;width:100%}}th,td{{padding:9px;border-bottom:1px solid #30363d;text-align:left;white-space:nowrap}}</style><div class=card><h1>Automatische Torwarterkennung</h1><p><b>Keeper #1:</b> ByteTrack {selected} · Startkonfidenz {initial_confidence} · stabilisierte Konfidenz {stabilized_confidence} · Re-Identifikationen {reid_count} · Methode {method}</p>{coverage}<p>Die fachliche Identität <b>Keeper #1</b> bleibt auch bei späteren ByteTrack-Wechseln stabil. Die Spalten „Beitrag“ zeigen den gewichteten Anteil am Gesamtscore.</p><table><thead><tr><th>Rang</th><th>ByteTrack</th><th>Gesamt</th><th>Trikot</th><th>Beitrag</th><th>Kameranähe</th><th>Beitrag</th><th>Torbereich</th><th>Beitrag</th><th>Bewegung</th><th>Beitrag</th><th>Ballkontakt</th><th>Beitrag</th></tr></thead><tbody>{rows}</tbody></table></div></html>"""
         (analysis / "goalkeeper_detection.html").write_text(page, encoding="utf-8")
 
 

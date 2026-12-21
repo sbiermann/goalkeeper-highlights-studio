@@ -23,6 +23,13 @@ keeper:
   clothing_min_part_similarity: 0.55
   clothing_minimum_height: 48
   clothing_unknown_grace_seconds: 0.5
+  # Only an already confirmed, spatially continuous track may use this grace.
+  clothing_fluctuation_grace_seconds: 0.75
+  clothing_fluctuation_min_similarity: 0.40
+  clothing_grace_min_continuity: 0.90
+  # Including the immutable recording anchor; learn only confirmed full outfits.
+  clothing_reference_count: 6
+  clothing_reference_admission_min: 0.65
   # Version 0.13.10 keeps collecting evidence when a recording starts after a
   # break and the goalkeeper is temporarily far away from the goal.
   automatic_initial_detection: true
@@ -358,6 +365,7 @@ qwen:
 
 runtime:
   verbose_console: false
+  # The old optimized value remains accepted but uses the same public API.
   track_execution_mode: legacy
   decoder_execution_mode: prefetch
   decoder_prefetch_queue_size: 4
@@ -442,6 +450,8 @@ event_engine:
 # It does not alter acceptance or classification decisions.
 diagnostics:
   # Optional seconds of combined video for focused troubleshooting.
+  minimum_person_detection_fraction: 0.10
+  maximum_no_person_gap_seconds: 15.0
   keeper_identity_trace_centers: []
   keeper_identity_trace_radius_seconds: 15.0
   enabled: true

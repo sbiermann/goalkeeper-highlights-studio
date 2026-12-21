@@ -71,17 +71,31 @@ def clothing_scores(reference: np.ndarray | None, current: np.ndarray | None) ->
     return tuple(_hist_similarity(reference[i:i+22], current[i:i+22]) for i in (0, 22, 44))
 
 
-def full_clothing_visible(frame: np.ndarray, box: Box, peers: list[Box], *, minimum_height: int = 48) -> bool:
-    """Conservative geometric proxy, not a pose/occlusion classifier."""
+def clothing_visibility(frame: np.ndarray, box: Box, peers: list[Box], *, minimum_height: int = 48) -> tuple[bool, bool, bool]:
+    """Estimate visibility per garment from geometry, not colour similarity.
+
+    Truncated/tiny or unusually shaped boxes have uncertain region alignment.
+    Overlap is evaluated per central garment crop; a hidden sock must not
+    imply that the visible shirt is a mismatch.
+    """
     h, w = frame.shape[:2]
     if box.height < minimum_height or box.width < 12 or box.x1 <= 1 or box.y1 <= 1 or box.x2 >= w-1 or box.y2 >= h-1:
-        return False
+        return (False, False, False)
     if not .18 <= box.width / max(box.height, 1.) <= .85:
-        return False
-    for peer in peers:
-        if peer is box:
-            continue
-        overlap = max(0., min(box.x2, peer.x2)-max(box.x1, peer.x1)) * max(0., min(box.y2, peer.y2)-max(box.y1, peer.y1))
-        if overlap / max(box.width * box.height, 1.) > .12:
-            return False
-    return True
+        return (False, False, False)
+    x1, x2 = box.x1 + .25 * box.width, box.x1 + .75 * box.width
+    visibility = []
+    for top, bottom in ((.15, .48), (.50, .72), (.78, .94)):
+        y1, y2 = box.y1 + top * box.height, box.y1 + bottom * box.height
+        area = (x2-x1) * (y2-y1)
+        overlap = sum(
+            max(0., min(x2, peer.x2)-max(x1, peer.x1))
+            * max(0., min(y2, peer.y2)-max(y1, peer.y1))
+            for peer in peers if peer is not box
+        )
+        visibility.append(overlap <= .12 * area)
+    return (visibility[0], visibility[1], visibility[2])
+
+
+def full_clothing_visible(frame: np.ndarray, box: Box, peers: list[Box], *, minimum_height: int = 48) -> bool:
+    return all(clothing_visibility(frame, box, peers, minimum_height=minimum_height))

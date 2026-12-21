@@ -1,4 +1,4 @@
-Current release: 0.16.6 (V16.0.6), rollback of accelerated keeper handover after real-game regression. Pending real-game validation for clips 003, 010, 018 and 020; next steps: appearance/track diagnostics and event recovery, then action-aware clip boundaries.
+Current development release: 0.16.27 (V16.0.27). Tracking callback mutation removed, persistent warmup restored, conservative apparel continuity/reference bank and detection health added. Next: validate the 300-frame A/B and a fresh full match on Windows/CUDA; inspect post-tracker person and ball coverage and keeper identity health before resuming event/clip quality tuning.
 
 
 # Roadmap

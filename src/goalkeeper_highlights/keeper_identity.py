@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 from .models import Box
-from .keeper_appearance import _appearance_histogram, _hist_similarity, _shirt_contrast, clothing_scores, full_clothing_visible
+from .keeper_appearance import _appearance_histogram, _hist_similarity, _shirt_contrast, clothing_scores, clothing_visibility
 
 PERSON_CLASS = 0
 
@@ -45,6 +45,7 @@ class KeeperIdentity:
         self.include_socks = reference_profile is not None and reference_profile.shape == (66, 1)
         self.reference_hist = reference_profile.copy() if reference_profile is not None else _appearance_histogram(frame, box)
         self.anchor_hist = self.reference_hist.copy() if self.reference_hist is not None else None
+        self.clothing_references: list[np.ndarray] = []
         self.last_seen_timestamp = 0.0
         self.last_clothing_confirmation = 0.0
         self.source_reset_pending = False
@@ -100,6 +101,32 @@ class KeeperIdentity:
             return _appearance_histogram(frame, box, include_socks=True)
         return _appearance_histogram(frame, box)
 
+    def _clothing_reference_scores(self, current: np.ndarray | None, visible: tuple[bool, bool, bool]) -> tuple[float, float, float]:
+        # Compare whole observed outfits against coherent snapshots, never
+        # construct a match by combining unrelated garments from different shots.
+        scores = [clothing_scores(ref, current) for ref in [self.anchor_hist, *self.clothing_references]]
+        return max(scores, key=lambda score: min((v for v, seen in zip(score, visible) if seen), default=0.))
+
+    def _learn_clothing_reference(self, frame: np.ndarray, box: Box, components: dict[str, float]) -> None:
+        if not self.include_socks or not components["clothing_visible"]:
+            return
+        if box.confidence < .55 or components["continuity"] < .90:
+            return
+        current = self._descriptor(frame, box)
+        # Admission is anchored permanently to the manually selected outfit.
+        # Neither grace frames nor provisional/rejected tracks can train it.
+        anchor_min = max(float(self.cfg.get("clothing_min_part_similarity", .55)),
+                         float(self.cfg.get("clothing_reference_admission_min", .65)))
+        if current is None or min(clothing_scores(self.anchor_hist, current)) < anchor_min:
+            return
+        capacity = max(0, int(self.cfg.get("clothing_reference_count", 6)) - 1)
+        if not capacity:
+            return
+        if any(min(clothing_scores(ref, current)) >= .97 for ref in [self.anchor_hist, *self.clothing_references]):
+            return
+        self.clothing_references.append(current.copy())
+        self.clothing_references[:] = self.clothing_references[-capacity:]
+
     def _score_all(self, frame: np.ndarray, persons: list[Box]) -> list[tuple[float, Box, dict[str, float]]]:
         descriptors = [self._descriptor(frame, p) for p in persons]
         scored = []
@@ -110,10 +137,16 @@ class KeeperIdentity:
             continuity = self._continuity_score(box)
             reference = min(_hist_similarity(self.reference_hist, descriptors[index]),
                             _hist_similarity(self.anchor_hist, descriptors[index]))
-            clothing = clothing_scores(self.anchor_hist, descriptors[index]) if self.include_socks else (reference, reference, reference)
-            visible = not self.include_socks or full_clothing_visible(frame, box, persons, minimum_height=int(self.cfg.get("clothing_minimum_height", 48)))
+            visibility = (True, True, True)
             if self.include_socks:
-                reference = min(clothing)
+                visibility = clothing_visibility(frame, box, persons, minimum_height=int(self.cfg.get("clothing_minimum_height", 48)))
+                if descriptors[index] is None:
+                    visibility = (False, False, False)
+                clothing = self._clothing_reference_scores(descriptors[index], visibility)
+                reference = min((value for value, seen in zip(clothing, visibility) if seen), default=0.)
+            else:
+                clothing = (reference, reference, reference)
+            visible = all(visibility)
             w_contrast = float(self.cfg.get("reid_shirt_contrast_weight", 0.20))
             w_goal = float(self.cfg.get("reid_goal_area_weight", 0.25))
             w_continuity = float(self.cfg.get("reid_continuity_weight", 0.30))
@@ -131,6 +164,10 @@ class KeeperIdentity:
                 "hose_similarity": clothing[1],
                 "stutzen_similarity": clothing[2],
                 "clothing_visible": float(visible),
+                "trikot_visible": float(visibility[0]),
+                "hose_visible": float(visibility[1]),
+                "stutzen_visible": float(visibility[2]),
+                "clothing_reference_count": float(1 + len(self.clothing_references)) if self.include_socks else 0.,
                 "shirt_contrast": contrast,
                 "goal_area": goal_area,
                 "continuity": continuity,
@@ -157,16 +194,36 @@ class KeeperIdentity:
             threshold = float(self.cfg.get("clothing_min_part_similarity", .55))
             eligible = [item for item in scored if item[2]["clothing_visible"] and item[2]["reference_colour"] >= threshold]
             if not eligible:
-                # Unknown visibility may preserve the existing track briefly, never switch or learn.
+                # A confirmed track may survive a bounded, mild fluctuation in
+                # ONE garment or missing visibility. No new identity is ever
+                # confirmed from partial evidence. A clear visible mismatch,
+                # plausible rival or source cut ends the grace immediately.
                 existing = next((item for item in scored if self.track_id is not None and item[1].track_id == self.track_id), None)
                 self.pending_track_id, self.pending_count = None, 0
-                if (existing is not None and not existing[2]["clothing_visible"]
-                        and existing[2]["continuity"] >= .85
-                        and timestamp - self.last_clothing_confirmation <= float(self.cfg.get("clothing_unknown_grace_seconds", .5))):
-                    self._observe_position(existing[1], timestamp)
-                    self.last_match_reason = "clothing_unknown_existing_track"
-                    return KeeperMatch(existing[1], min(existing[0], .60), False)
-                self.last_match_reason = "clothing_mismatch_or_unknown"
+                if existing is not None:
+                    _, box, evidence = existing
+                    visible_scores = [evidence[f"{part}_similarity"] for part in ("trikot", "hose", "stutzen")
+                                      if evidence[f"{part}_visible"]]
+                    unknown = len(visible_scores) < 3
+                    failures = [v for v in visible_scores if v < threshold]
+                    mild = (not unknown and len(failures) == 1
+                            and failures[0] >= float(self.cfg.get("clothing_fluctuation_min_similarity", .40)))
+                    grace = float(self.cfg.get("clothing_unknown_grace_seconds", .5) if unknown
+                                  else self.cfg.get("clothing_fluctuation_grace_seconds", .75))
+                    # No fully eligible rival exists in this branch.
+                    if (((unknown and not failures) or mild) and not self.source_reset_pending
+                            and evidence["continuity"] >= float(self.cfg.get("clothing_grace_min_continuity", .90))
+                            and 0 <= timestamp - self.last_seen_timestamp <= grace
+                            and 0 <= timestamp - self.last_clothing_confirmation <= grace):
+                        self._observe_position(box, timestamp)
+                        self.last_match_reason = "clothing_unknown_existing_track" if unknown else "clothing_fluctuation_existing_track"
+                        # With fewer than two visible garments retain continuity
+                        # only, not event evidence (zero confidence).
+                        return KeeperMatch(box, .55 if len(visible_scores) >= 2 else 0., False)
+                    self.last_match_reason = "clothing_visible_mismatch" if failures else "clothing_visibility_unknown"
+                else:
+                    self.last_match_reason = ("clothing_visibility_unknown" if any(not item[2]["clothing_visible"] for item in scored)
+                                              else "clothing_visible_mismatch")
                 return None
             scored = eligible
         score, best, components = scored[0]
@@ -181,7 +238,8 @@ class KeeperIdentity:
                     and score-exact_score < margin):
                 self._observe_position(exact_box, timestamp)
                 self.last_clothing_confirmation = timestamp
-                current = self._descriptor(frame, exact_box)
+                self._learn_clothing_reference(frame, exact_box, exact_components)
+                current = self._descriptor(frame, exact_box) if not self.include_socks else None
                 if (current is not None and exact_box.confidence >= 0.55
                         and exact_components['reference_colour'] >= 0.80 and exact_components['continuity'] >= 0.80):
                     self.reference_hist = current if self.reference_hist is None else cv2.addWeighted(self.reference_hist, .97, current, .03, 0)
@@ -254,6 +312,10 @@ class KeeperIdentity:
             self.pending_track_id, self.pending_count = None, 0
             self.last_match_reason = "appearance_mismatch"
             return None
+        if best.track_id is None:
+            self.pending_track_id, self.pending_count = None, 0
+            self.last_match_reason = "missing_track_id"
+            return None
         required = max(1, int(self.cfg.get("reid_confirmation_frames", 4)))
         if long_loss:
             if components["reference_colour"] < float(self.cfg.get("reid_long_loss_min_reference", .75)):
@@ -265,7 +327,7 @@ class KeeperIdentity:
         consistent = (self.pending_box is not None
                       and 0 <= timestamp-self.pending_timestamp <= 1.0
                       and math.dist(best.center, self.pending_box.center) <= 2 * max(best.diagonal, self.pending_box.diagonal))
-        if best.track_id == self.pending_track_id and (not long_loss or consistent):
+        if best.track_id == self.pending_track_id and (not (long_loss or self.include_socks) or consistent):
             self.pending_count += 1
         else:
             self.pending_track_id, self.pending_count = best.track_id, 1
@@ -277,11 +339,13 @@ class KeeperIdentity:
             self._observe_position(best, timestamp)
             self.last_clothing_confirmation = timestamp
             self.last_switch_timestamp = timestamp
+            if not long_loss:
+                self._learn_clothing_reference(frame, best, components)
             # V16.0.4: the appearance reference must follow a *confirmed* handover.
             # Otherwise it stays tied to the initial camera view, and genuine
             # keeper tracks can progressively fail the reference-colour gate.
             # Never update it from a pending or rejected player.
-            current_hist = self._descriptor(frame, best)
+            current_hist = self._descriptor(frame, best) if not self.include_socks else None
             if (current_hist is not None and best.confidence >= 0.55
                     and not long_loss and components['reference_colour'] >= 0.80 and components['continuity'] >= 0.80):
                 if self.reference_hist is None:

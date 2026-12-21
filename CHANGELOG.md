@@ -1,3 +1,13 @@
+## v0.16.27 - Tracking recovery and identity stability (P0–P2)
+
+- Use persistent public YOLO tracking for warmup and all frames; remove callback and tracker-update monkey patches. Keep source-boundary resets. The former optimized selection is now a compatibility alias.
+- Preserve external wall/YOLO timings; internal profiling fields are retained for compatibility but explicitly marked unavailable.
+- Keep an already confirmed keeper briefly through a mild single-garment fluctuation or unknown visibility, without learning or switching identities. Use up to six coherent outfit references anchored to the immutable manual profile; require complete matching outfits for handovers.
+- Distinguish visible garment mismatch from unknown visibility; record per-garment visibility and bank size in decision diagnostics.
+- Export per-source and global detection coverage, trackless/qualified ball counts and sustained empty-person gaps to `detection_health.json`; warn on major coverage failures. Counts are post-tracking, not raw pre-tracker inference.
+- Declare `lap`; synchronize defaults; use `quantize` where supported, falling back to the older Ultralytics precision API.
+- Regression tests use real Ultralytics registration and ByteTrack with 300 deterministic frames, without needing model weights. Real CUDA/video validation remains pending.
+
 ## v0.16.26 - Routing regression coverage
 
 - Update HIGH routing fixtures to include corroborating tracking evidence.

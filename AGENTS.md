@@ -348,3 +348,12 @@ The primary optimization target is recall of missed goalkeeper saves. Every succ
 - Interaction validation must use dynamic trajectory features (interaction_score) to reduce false positives.
 - Every candidate must record its clip_end_reason and merge ancestry.
 - HTML reports must display interaction scores and merge reasons.
+
+
+## Version 0.16.27
+
+- Tracking must use the public persistent YOLO track API for warmup and normal frames. Never monkey-patch Ultralytics callback identity or tracker update methods for profiling; repeated registration can corrupt tracking. Source boundaries reset tracker state without changing semantic keeper identity.
+- Retain wall-time and reported YOLO timings; internal timing is unavailable, not measured zero. Both legacy and optimized requests run the public API.
+- Manual clothing profiles retain an immutable anchor and bounded coherent runtime outfit references learned only from verified complete, continuous observations. Grace is bounded to an existing track; missing visibility is different from visible mismatch. Never learn from grace or provisional tracks, and require complete clothing evidence for new confirmation.
+- Export detection coverage independently of keeper/event gates per source and globally. Post-tracking counts are not raw inference counts. Warn on catastrophic gaps; do not treat a zero-highlight result as validated when coverage is poor.
+- Keep both YAML defaults identical, declare ByteTrack's lap dependency, and prefer the supported precision API. Real-video and real-GPU validation remains separate from synthetic tests.
