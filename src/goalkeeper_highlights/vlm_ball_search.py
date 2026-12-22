@@ -39,6 +39,8 @@ class TiledBallDetector:
         if self.model is None:
             import torch
             from ultralytics import YOLO
+            from .detection import _precision_kwargs
+            self.precision_kwargs=_precision_kwargs(False,explicit_fp32=True)
             self.model=YOLO(self.checkpoint)
             self.device=0 if torch.cuda.is_available() else "cpu"
             self.class_ids=[int(k) for k,v in self.model.names.items() if str(v).lower().replace("_"," ") in ("ball","sports ball","football","soccer ball")]
@@ -49,7 +51,7 @@ class TiledBallDetector:
         detections=[]
         for x,y,x2,y2 in bounds:
             result=self.model.predict(frame[y:y2,x:x2],classes=self.class_ids,conf=.06,
-                imgsz=1920 if max(x2-x,y2-y)>=1200 else 1280,device=self.device,half=False,verbose=False)[0]
+                imgsz=1920 if max(x2-x,y2-y)>=1200 else 1280,device=self.device,verbose=False,**self.precision_kwargs)[0]
             for box,confidence in zip(result.boxes.xyxy.cpu().tolist(),result.boxes.conf.cpu().tolist()):
                 a,b,c,d=box
                 if valid_box(box) and math.isfinite(confidence) and confidence>=.06 and 0<=a<c<=x2-x and 0<=b<d<=y2-y:

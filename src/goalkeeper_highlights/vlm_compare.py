@@ -292,7 +292,7 @@ def compare_models(source: Path,output: Path,config: dict[str,Any],*,models: lis
     parent=output/"debug"/"vlm_model_comparison"
     parent.mkdir(parents=True,exist_ok=True)
     root=Path(mkdtemp(prefix="run_",dir=parent))
-    report={"version":"0.16.38","status":"running","report":str(root/"report.json"),
+    report={"version":"0.16.39","status":"running","report":str(root/"report.json"),
             "note":"Diagnostic only. No cached classifications/clips changed. No accuracy or winner without human labels.",
             "sequences":[],"models":{},"requested_frames_per_sequence":frame_count}
     def save():
