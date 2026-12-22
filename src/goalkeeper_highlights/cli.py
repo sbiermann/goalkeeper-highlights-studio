@@ -45,6 +45,9 @@ def parser() -> argparse.ArgumentParser:
     analyze.add_argument("--qwen-reference-labels", type=Path, help="Confirmed labels for identical snapshot candidates in Qwen evidence audit")
     analyze.add_argument("--qwen-evidence-audit", action="store_true", help="Isolated P0 ball-track, ROI, resolution and two-stage evidence experiment")
     analyze.add_argument("--qwen-audit-indices", nargs="+", type=int, help="1-based preclassification candidate numbers for either Qwen audit; default: three distributed visual-review candidates")
+    analyze.add_argument("--vlm-compare", action="store_true", help="Compare local vision-language checkpoints on identical cached-source frames and native video input")
+    analyze.add_argument("--vlm-frame-count", type=int, choices=[8,12,16], help="Frames per uniform comparison sequence (default: 12)")
+    analyze.add_argument("--vlm-models", nargs="+", choices=["qwen25-3b","qwen3-4b","qwen3-8b","qwen35-9b","internvl35-8b","cosmos2-8b"], help="Subset of VLM comparison profiles; defaults to all six")
     analyze.add_argument("--qwen-compare", action="store_true", help="Compare 4-bit/FP16/BF16 on cached detection without exporting clips (requires --reclassify-only)")
     analyze.add_argument("--qwen-structured-output", action=argparse.BooleanOptionalAction, default=None,
                          help="Enable/disable constrained JSON generation")
@@ -350,13 +353,18 @@ def main() -> int:
             if isinstance(diff, dict):
                 print(f"  Diff zur Baseline: {diff.get('improvement_percent', 0.0):.2f}%")
         else:
-            if args.qwen_input_audit and args.qwen_evidence_audit:
-                raise ValueError("Choose only one Qwen audit")
-            if args.qwen_reference_labels and (not args.qwen_evidence_audit or args.qwen_confirmed_actions):
-                raise ValueError("--qwen-reference-labels requires --qwen-evidence-audit without --qwen-confirmed-actions")
-            if args.qwen_audit_indices is not None and not (args.qwen_input_audit or args.qwen_evidence_audit):
+            if sum((args.qwen_input_audit,args.qwen_evidence_audit,args.vlm_compare))>1:
+                raise ValueError("Choose only one visual audit")
+            if (args.vlm_models or args.vlm_frame_count is not None) and not args.vlm_compare:
+                raise ValueError("--vlm-models and --vlm-frame-count require --vlm-compare")
+            if args.vlm_compare and (not args.reclassify_only or args.qwen_precision is not None
+                    or args.qwen_confirmed_actions or args.reassociate_persons):
+                raise ValueError("--vlm-compare requires --reclassify-only and controls its own model precision")
+            if args.qwen_reference_labels and (not (args.qwen_evidence_audit or args.vlm_compare) or args.qwen_confirmed_actions):
+                raise ValueError("--qwen-reference-labels requires --qwen-evidence-audit or --vlm-compare without --qwen-confirmed-actions")
+            if args.qwen_audit_indices is not None and not (args.qwen_input_audit or args.qwen_evidence_audit or args.vlm_compare):
                 raise ValueError("--qwen-audit-indices requires a Qwen audit")
-            if (args.qwen_input_audit or args.qwen_evidence_audit) and (args.qwen_compare or args.overwrite or args.qwen is False
+            if (args.qwen_input_audit or args.qwen_evidence_audit or args.vlm_compare) and (args.qwen_compare or args.overwrite or args.qwen is False
                     or args.retrack_only or args.rebuild_highlights_only or args.duration is not None
                     or args.only_last_source or args.qwen_structured_output is not None):
                 raise ValueError("Qwen input audit is isolated and controls its own output constraints")
@@ -415,6 +423,17 @@ def main() -> int:
                 for index, source_file in enumerate(ordered_sources, 1):
                     print(f"  {index}. {source_file.name}")
                 print()
+
+            if args.vlm_compare:
+                from .vlm_compare import compare_models
+                progress = TerminalProgress()
+                try:
+                    comparison=compare_models(video,output,cfg,models=args.vlm_models,indices=args.qwen_audit_indices,
+                        references=args.qwen_reference_labels,frame_count=args.vlm_frame_count or 12,ffmpeg=args.ffmpeg,ffprobe=args.ffprobe,progress=progress.update)
+                finally:
+                    progress.close()
+                print(f"VLM Model Comparison: {comparison['status']} — {comparison['report']}")
+                return int(comparison["status"]!="completed")
 
             if args.qwen_evidence_audit:
                 from .qwen_evidence_audit import audit_evidence
