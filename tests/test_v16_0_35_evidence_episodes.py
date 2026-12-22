@@ -48,7 +48,7 @@ def test_field_actor_before_later_keeper_action_and_control_phases():
     assert field[3].actor=="field_player"
     assert incoming[6].actor=="keeper"
     plans=action_episodes(tracks,1.2,0.,12.)
-    assert len(plans)<=4
+    assert len(plans)<=8
     assert any(p.actor=="field_player" and p.center<2 for p in plans),plans
     assert any(p.actor=="keeper" and 5<=p.center<=6 for p in plans),plans
     assert any(p.actor=="keeper" and 9<=p.center<=10 for p in plans),plans
@@ -97,17 +97,17 @@ def test_actual_decoded_coverage_triggers_retry_even_when_plan_adequate(monkeypa
     assert report["cached_coverage"]["adequate"] and report["used"]
     assert rows==complete and remaining==[2]
     attempts=retry_centers(2.,0.,20.,16.,[])
-    assert len(attempts)==3 and attempts[1][0]>2 and attempts[1][2]>attempts[0][2]
+    assert 3<=len(attempts)<=5 and attempts[1][0]>2 and attempts[1][2]>attempts[0][2]
 
 
-def test_native_budget_reduces_small_crops_and_caps_total():
+def test_quality_budget_preserves_small_crop_visibility():
     processor=SimpleNamespace(image_processor=SimpleNamespace(patch_size=14,merge_size=2))
     small=[Image.new("RGB",(159,213))]*8
     large=[Image.new("RGB",(1920,1080))]*8
     small_plan=audit.adaptive_budgets(small,processor,"cpu")
     large_plan=audit.adaptive_budgets(large,processor,"cpu")
-    assert small_plan["low"]<small_plan["high"]<256
-    assert large_plan["high"]*8<=3072
+    assert small_plan["low"]==384 and small_plan["high"]==768
+    assert large_plan["high"]*8==6144
     for images,plan in ((small,small_plan),(large,large_plan)):
         actual=budgeted_images(images,plan["high"],14,2)
         assert all(w*h<=plan["high"]*28**2 for w,h in [im.size for im in actual])

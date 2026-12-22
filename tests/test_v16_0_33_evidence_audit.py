@@ -198,15 +198,19 @@ def test_complete_read_only_audit_with_two_sources(tmp_path,monkeypatch):
             calls.append((image_token_budget,constrain,schema))
             data={"evidence_frames":[2,3],"confidence":.9,"quality_score":.8,"description":"Ball near keeper"}
             data.update(action="save") if schema else data.update(evidence="visible_contact",category="save")
+            if schema and "contact_frames" in schema["properties"]:
+                data.update(contact_frames=[3],body_part="hand",ball_before="approach",ball_after="deflected")
             return (json.dumps(data) if constrain else "Frame 2: ball near goalkeeper."),{
                 "frame_sha256":digest,"processor_audit":input_audit(inputs),
                 "structured_output":"json_schema" if constrain else "disabled",
                 "loop_stopped":False,"token_limit_reached":False}
     monkeypatch.setattr(audit,"ReviewGenerator",Generator)
+    monkeypatch.setattr(audit.ContactPose,"annotate",lambda self,image,row: None)
     result=audit.audit_evidence(source,output,cfg,indices=[1])
     assert result["status"]=="completed",result
     entry=result["results"][0]
-    assert loads==["bf16"] and len(calls)==5
+    assert loads==["bf16"] and len(calls)>=6
+    assert entry["episodes"][0]["context_review"]["new_decoded_frames"]>0
     assert entry["contact_anchor"]["reason"]=="supported_near_keeper_motion"
     assert entry["contact_anchor"]["timestamp"]!=candidate.trigger_time
     assert entry["resolution_comparison"]["comparable"]

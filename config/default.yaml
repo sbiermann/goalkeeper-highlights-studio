@@ -339,6 +339,7 @@ qwen:
   cleanup_interval: 8
   enabled: false
   model: Qwen/Qwen2.5-VL-3B-Instruct
+  audit_pose_model: yolo11s-pose.pt  # evidence audit only; local COCO pose inference
   frames_per_candidate: 8
   minimum_confidence: 0.55
   minimum_quality_score: 0.48

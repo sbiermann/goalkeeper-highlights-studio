@@ -54,6 +54,8 @@ def retry_ball_observations(manifest: Any, store: Any, candidate: Any, center: f
             pad = max(32.,padding*(keeper[3]-keeper[1]))
             x1,y1=max(0,math.floor(keeper[0]-pad)),max(0,math.floor(keeper[1]-pad))
             x2,y2=min(w,math.ceil(keeper[2]+pad)),min(h,math.ceil(keeper[3]+pad))
+            if padding>=3.:
+                x1,y1,x2,y2=0,0,w,h
             if x2<=x1 or y2<=y1:
                 continue
             results = predict(frame[y1:y2,x1:x2])
@@ -85,7 +87,7 @@ class NativeBallDetector:
         if self.model is None:
             from ultralytics import YOLO
             self.model=YOLO(self.config["yolo"]["model"])
-        result=self.model.predict(crop,classes=[32],conf=RETRY_CONFIDENCE,imgsz=960,
+        result=self.model.predict(crop,classes=[32],conf=RETRY_CONFIDENCE,imgsz=1920 if max(crop.shape[:2])>=1200 else 1280,
                                   device="cpu",verbose=False)[0]
         return [(tuple(map(float,b)),float(c)) for b,c in
                 zip(result.boxes.xyxy.cpu().tolist(),result.boxes.conf.cpu().tolist())]

@@ -7,7 +7,7 @@ from typing import Any
 
 from .qwen_ball_evidence import BallObservation, choose_contact, observation_at, supported, CLOSE_GAP
 
-MAX_EPISODES=4
+MAX_EPISODES=8
 MIN_PHASE_SEPARATION=1.25
 
 
@@ -18,6 +18,14 @@ class Episode:
     track: int | None
     actor: str
     score: float
+
+
+def distinct_episode(first: Episode, second: Episode) -> bool:
+    # Contact by another actor, or arrival followed by release, may occur
+    # within the same second. Do not suppress these distinct hypotheses.
+    separate_actor=first.actor!=second.actor and "unknown" not in (first.actor,second.actor)
+    separate_motion=first.reason!=second.reason and any(e.reason.startswith("control_") for e in (first,second))
+    return abs(first.center-second.center)>=(.32 if separate_actor or separate_motion else MIN_PHASE_SEPARATION)
 
 
 def action_episodes(tracks: list[list[BallObservation]], trigger: float, start: float,
@@ -43,7 +51,7 @@ def action_episodes(tracks: list[list[BallObservation]], trigger: float, start: 
             else:
                 groups[-1].append(item)
         for group in groups:
-            if len(group)<2:
+            if len(group)<2 and group[0].actor!="field_player":
                 continue
             first,last=group[0],group[-1]
             context=[x for x in track if first.timestamp-.6<=x.timestamp<=last.timestamp+.6 and supported(x)]
@@ -53,7 +61,7 @@ def action_episodes(tracks: list[list[BallObservation]], trigger: float, start: 
             score=min(2.,motion)+min(1.,len(group)/8)+(.3 if first.actor=="keeper" else 0.)
             # Sustained control has separate acquisition and release hypotheses;
             # otherwise select the strongest local proximity and motion.
-            if first.actor=="keeper" and last.timestamp-first.timestamp>=MIN_PHASE_SEPARATION:
+            if first.actor=="keeper" and last.timestamp-first.timestamp>=.45:
                 options.extend([Episode(first.timestamp,"control_arrival_hypothesis",first.track,"keeper",score),
                                 Episode(last.timestamp,"control_release_hypothesis",last.track,"keeper",score)])
             else:
@@ -72,8 +80,9 @@ def action_episodes(tracks: list[list[BallObservation]], trigger: float, start: 
     # budget with multiple hypotheses surrounding the first event.
     extremes=([min(keepers,key=lambda x:x.center),max(keepers,key=lambda x:x.center)] if keepers else [])
     field=[x for x in ranked if x.actor=="field_player"]
-    for item in [ranked[0],*extremes,*field[:1],*ranked]:
-        if all(abs(item.center-other.center)>=MIN_PHASE_SEPARATION for other in selected):
+    transitions=[x for x in ranked if x.reason.startswith("control_")]
+    for item in [ranked[0],*field[:2],*extremes,*transitions,*ranked]:
+        if all(distinct_episode(item,other) for other in selected):
             selected.append(item)
         if len(selected)>=max_episodes:
             break
@@ -102,18 +111,18 @@ def coverage_rank(coverage: dict[str,Any]) -> tuple:
 
 
 def retry_centers(center: float,start: float,end: float,action_end: float,anchors: list[Episode]) -> list[tuple[float,float,float]]:
-    """One local attempt then up to two bounded wider search windows."""
+    """One local attempt then up to four wider source-local search windows."""
     result=[(center,1.2,1.5)]
     # Prefer distinct already detected phases; otherwise cover the remaining
     # action window using bounded distributed windows, including its later part.
     later=[x.center for x in anchors if abs(x.center-center)>1.5]
     later.sort(key=lambda t:abs(t-center),reverse=True)
     bounded_end=min(end,max(start,action_end)) if math.isfinite(action_end) and action_end>start else end
-    for target in [*later,(center+bounded_end)/2,bounded_end-.5,(start+center)/2,center]:
+    for target in [*later,(center+bounded_end)/2,bounded_end-.5,(start+center)/2,start+.5,center]:
         target=max(start,min(math.nextafter(end,-math.inf),target))
         if all(abs(target-t)>=1.5 for t,_,_ in result) or (target==center and len(result)==1):
             result.append((target,1.2,3.0))
-        if len(result)==3:
+        if len(result)==5:
             break
     return result
 
@@ -124,14 +133,23 @@ def episode_decision(phases: list[dict[str,Any]]) -> dict[str,Any]:
     A field-player event is not a keeper highlight; no-contact in one phase is
     not sufficient to rule out contact in later phases.
     """
-    ordered=sorted(phases,key=lambda p:p["center"])
+    def action_time(phase):
+        times=phase.get("gated",{}).get("contact_times",[])
+        return sorted(times)[len(times)//2] if times else phase["center"]
+    ordered=sorted(phases,key=action_time)
     actions=[]
     for phase in ordered:
         verdict=phase.get("gated",{})
         if verdict.get("evidence")=="visible_contact":
-            actions.append({"center":phase["center"],"action":verdict["category"],"actor":"keeper"})
+            actions.append({"center":action_time(phase),"action":verdict["category"],"actor":"keeper"})
         elif verdict.get("evidence")=="visible_no_contact" and verdict.get("actor")=="field_player":
-            actions.append({"center":phase["center"],"action":"field_player_contact","actor":"field_player"})
+            actions.append({"center":action_time(phase),"action":"field_player_contact","actor":"field_player"})
+    deduplicated=[]
+    for action in actions:
+        if deduplicated and action["actor"]==deduplicated[-1]["actor"] and action["action"]==deduplicated[-1]["action"] and action["center"]-deduplicated[-1]["center"]<.4:
+            continue
+        deduplicated.append(action)
+    actions=deduplicated
     keeper=[x for x in actions if x["actor"]=="keeper"]
     if keeper:
         return {"evidence":"visible_contact","category":keeper[-1]["action"],"actions":actions,
