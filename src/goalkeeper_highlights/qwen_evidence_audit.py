@@ -1,7 +1,8 @@
-"""V0.16.34 read-only evidence experiment. Never publishes classification decisions."""
+"""V0.16.35 read-only evidence experiment. Never publishes classification decisions."""
 from __future__ import annotations
 
 from collections import Counter
+from dataclasses import asdict
 import gc
 import hashlib
 import json
@@ -22,7 +23,9 @@ from .classification import (QwenLoadError, decode_review_response, extract_fram
 from .models import Candidate
 from .qwen_ball_evidence import (BallObservation, build_tracks, cached_observations, choose_contact,
                                  observation_at, track_report, valid_box,
-                                 trajectory_timestamps, contact_coverage)
+                                 trajectory_timestamps, contact_coverage, OBSERVATION_TOLERANCE, people_at)
+from .qwen_action_episodes import (Episode, action_episodes, actual_coverage, coverage_rank,
+                                   retry_centers, episode_decision, MAX_EPISODES)
 from .qwen_ball_redetection import NativeBallDetector, retry_ball_observations
 from .qwen_input_audit import (labeled_candidates, select_candidates, focused_timestamps,
                                frame_coverage)
@@ -35,7 +38,8 @@ LOW_TOKENS = 384
 HIGH_TOKENS = 768
 ARCHIVE_LIMIT = 32*1024*1024
 TRIAL_NAMES = ("baseline", "roi_low", "roi_high", "observations", "verified")
-ACTIONS = (*CONTACT_CATEGORIES, "corner_kick", "no_contact", "unknown")
+AUDIT_CONTACT_CATEGORIES=(*CONTACT_CATEGORIES,"receive")
+ACTIONS = (*AUDIT_CONTACT_CATEGORIES, "corner_kick", "field_player_contact", "no_contact", "unknown")
 
 
 def action_schema(count: int) -> dict[str,Any]:
@@ -60,10 +64,17 @@ def decode_action(raw: str,count: int,generation: dict[str,Any]) -> dict[str,Any
     action=data.pop("action")
     if not isinstance(action,str) or action not in ACTIONS:
         return invalid("invalid_action")
-    evidence="visible_contact" if action in CONTACT_CATEGORIES else {
-        "corner_kick":"visible_corner","no_contact":"visible_no_contact","unknown":"unknown"}[action]
-    data.update(evidence=evidence,category="none" if action=="no_contact" else action)
-    return decode_review_response(json.dumps(data),count,generation)
+    evidence="visible_contact" if action in AUDIT_CONTACT_CATEGORIES else {
+        "corner_kick":"visible_corner","no_contact":"visible_no_contact","field_player_contact":"visible_no_contact","unknown":"unknown"}[action]
+    # Audit-only semantics; production JSON contract and category list remain unchanged.
+    legacy_category="pass" if action=="receive" else "none" if action in ("no_contact","field_player_contact") else action
+    data.update(evidence=evidence,category=legacy_category)
+    verdict=decode_review_response(json.dumps(data),count,generation)
+    if verdict.get("evidence")!="unknown":
+        if action=="receive":
+            verdict["category"]="receive"
+        verdict["actor"]="field_player" if action=="field_player_contact" else "keeper" if evidence=="visible_contact" else "unknown"
+    return verdict
 
 
 
@@ -77,7 +88,10 @@ def stable_crop(rows: list[dict[str,Any]], width: int, height: int) -> tuple[int
     if not keepers:
         return 0,0,width,height
     balls=[r["ball_box"] for r in rows if r.get("ball_box") and valid_box(r["ball_box"])]
-    boxes=keepers+balls
+    if not balls:
+        return 0,0,width,height
+    actors=[r["actor_box"] for r in rows if r.get("actor_box") and valid_box(r["actor_box"])]
+    boxes=keepers+balls+actors
     pad=max(12.,.35*max(box[3]-box[1] for box in keepers))
     bounds=(max(0,math.floor(min(b[0] for b in boxes)-pad)),
             max(0,math.floor(min(b[1] for b in boxes)-pad)),
@@ -125,11 +139,11 @@ def focused_sequence(manifest: Any, candidate: Candidate, center: float, count: 
                 seen.add(index)
             # If seeking did not land near the requested image, withhold the
             # cached box rather than attach it to the wrong visual observation.
-            aligned=math.isfinite(position) and math.isfinite(index) and index>=0 and abs(position-local)<=.075
+            aligned=math.isfinite(position) and math.isfinite(index) and index>=0 and abs(position-local)<=OBSERVATION_TOLERANCE
             actual=timestamp+position-local if aligned else timestamp
             aligned=aligned and candidate.review_source_start<=actual<candidate.review_source_end
             ball,reason=observation_at(tracks,actual) if aligned else (None,"decoder_timestamp_mismatch")
-            keeper=store.keeper_box_at(actual) if aligned else None
+            keeper=people_at(store,actual)[0] if aligned else None
             if ball is not None and ball.keeper is not None:
                 keeper=ball.keeper  # exactly the same observation for gap computation
             row.update(frame=len(frames)+1,actual_timestamp=actual if aligned else None,
@@ -137,7 +151,9 @@ def focused_sequence(manifest: Any, candidate: Candidate, center: float, count: 
                        keeper_box=keeper,ball_box=ball.box if ball else None,
                        ball_timestamp=ball.timestamp if ball else None,ball_track=ball.track if ball else None,
                        ball_reason=reason,ball_confidence=ball.confidence if ball else None,
-                       normalized_gap=ball.gap if ball else None,decoder_aligned=aligned)
+                       normalized_gap=ball.gap if ball else None,actor=ball.actor if ball else "unknown",
+                       actor_box=ball.closest_field_player[0] if ball and ball.actor in ("field_player","ambiguous") else None,
+                       decoder_aligned=aligned)
             frames.append(Image.fromarray(cv2.cvtColor(frame,cv2.COLOR_BGR2RGB)))
     finally:
         cap.release()
@@ -167,8 +183,8 @@ def structured_prompt(count: int, *, verification: bool = False) -> str:
     prompt=(f"Inspect these {count} chronological behind-goal images using their FRAME numbers. "
             "A net, a shoe or a line is not a ball. A pose or proximity is not proof of contact. "
             "Use the actual pictures, not assumptions about a typical football scene. "
-            "Choose exactly ONE action: save, catch, punch, clearance, pass, goal_kick, throw, dribble, corner_kick, no_contact, or unknown. "
-            "Only use a contact action when goalkeeper-ball contact is visible. "
+            "Choose exactly ONE action: save, catch, punch, clearance, receive, pass, goal_kick, throw, dribble, corner_kick, field_player_contact, no_contact, or unknown. "
+            "Only use a keeper action when the keeper touches the ball. Receive means foot control of an incoming pass; pass is intentional distribution by foot, including a long aerial pass. Catch means securing the ball with hands, not receiving a backpass. Save requires an actual attempted shot stopped; a stance alone is not a save. If a field player, not the keeper, plays the ball choose field_player_contact. "
             "Do not assert a goal, a dive or a touch unless shown. Unknown is appropriate when occluded. "
             "Return one JSON object with exactly five keys: action (one string), "
             f"evidence_frames (distinct integers 1..{count}; empty for unknown), confidence and quality_score "
@@ -194,21 +210,58 @@ def plausibility_gate(proposed: dict[str,Any], rows: list[dict[str,Any]]) -> dic
     common={track for track,n in counts.items() if n>=2}
     same=[r for r in tracked if r["ball_track"] in common]
     reasons=[]
-    if len(cited)<2 or len(tracked)!=len(cited) or len(common)!=1 or len(same)!=len(tracked):
+    if len(cited)<2 or len(common)!=1 or len(same)!=len(tracked):
         reasons.append("no_consistent_supported_ball_in_cited_frames")
     if len({r.get("decoder_frame_index") for r in same})<2 or len({r.get("ball_timestamp") for r in same})<2:
         reasons.append("no_distinct_temporal_evidence")
     gaps=[r.get("normalized_gap") for r in same if r.get("normalized_gap") is not None]
-    if outcome=="visible_contact" and (not gaps or min(gaps)>.18):
-        reasons.append("no_supported_ball_close_to_keeper")
-    if outcome=="visible_no_contact" and (len(gaps)!=len(same) or not gaps or min(gaps)<.20):
-        reasons.append("cannot_corroborate_absence_of_contact")
+    actor=proposed.get("actor","keeper" if outcome=="visible_contact" else "unknown")
+    close=[]
+    if outcome=="visible_contact":
+        close=[r for r in same if r.get("normalized_gap") is not None and r["normalized_gap"]<=.18
+               and r.get("actor","keeper")=="keeper"]
+        if not close:
+            reasons.append("no_supported_ball_close_to_keeper")
+        if any(r.get("actor") in ("field_player","ambiguous") and r.get("normalized_gap",1.)<=.25 for r in same):
+            reasons.append("keeper_or_field_player_ambiguous")
+        if any(r.get("ball_reason")=="competing_hypotheses" for r in cited):
+            reasons.append("competing_cited_ball_hypotheses")
+        # Supporting frames may be a strict subset of cited context (occlusion
+        # before/after is common), but an unsupported contact frame is not proof.
+        if len(same)<3 and len(tracked)!=len(cited):
+            reasons.append("insufficient_supported_cited_frames")
+        # Match the claimed action to temporal direction, not merely a close
+        # object. Only the audit uses these checks; the prior production
+        # contract is unchanged. For field/keeper ambiguity retain UNKNOWN.
+        if close and any("actor" in r for r in same):
+            track_id=close[0]["ball_track"]
+            context=[r for r in rows if r.get("ball_track")==track_id and r.get("decoder_aligned")
+                     and r.get("normalized_gap") is not None and r.get("actor") not in ("field_player","ambiguous")]
+            incoming=any(r["ball_timestamp"]<c["ball_timestamp"]-.02 and r["normalized_gap"]>=c["normalized_gap"]+.12
+                         for c in close for r in context)
+            outgoing=any(r["ball_timestamp"]>c["ball_timestamp"]+.02 and r["normalized_gap"]>=c["normalized_gap"]+.12
+                         for c in close for r in context)
+            action=proposed.get("category")
+            if action in ("receive","catch") and not incoming:
+                reasons.append("no_supported_incoming_ball")
+            if action in ("pass","goal_kick","throw","clearance","punch") and not outgoing:
+                reasons.append("no_supported_ball_release")
+            if action=="save" and not incoming:
+                reasons.append("no_supported_incoming_ball_for_save")
+
+    if outcome=="visible_no_contact":
+        # A cropped keeper alone is not evidence that the ball is elsewhere.
+        if len(gaps)!=len(same) or len(same)!=len(cited) or not gaps or min(gaps)<.20:
+            reasons.append("cannot_corroborate_absence_of_contact")
+        if actor=="field_player" and not any(r.get("actor")=="field_player" for r in same):
+            reasons.append("no_supported_field_player_contact")
     # The tracker only corroborates, never overrides UNKNOWN or proves contact.
     return {"evidence":"unknown" if reasons else outcome,
             "status":"abstained" if reasons else "visually_claimed_tracking_corroborated",
             "category":"unknown" if reasons else proposed.get("category","unknown"),
+            "actor":"unknown" if reasons else actor,
             "reasons":reasons,"cited_frames":[r["frame"] for r in cited],
-            "supported_frames":[r["frame"] for r in same]}
+            "supported_frames":[r["frame"] for r in same],"contact_frames":[r["frame"] for r in close]}
 
 
 def compact_archives(root: Path, limit: int=ARCHIVE_LIMIT) -> list[Path]:
@@ -247,6 +300,32 @@ def compact_archives(root: Path, limit: int=ARCHIVE_LIMIT) -> list[Path]:
     return archives
 
 
+def adaptive_budgets(images: list[Image.Image], processor: Any, device: Any) -> dict[str,Any]:
+    patch=int(processor.image_processor.patch_size)*int(processor.image_processor.merge_size)
+    # At most ~1.5x native linear magnification. This is a pixel budget,
+    # not information recovery; retain a smaller comparison for small crops.
+    native=min((im.width*im.height for im in images),default=patch**2)
+    native_cap=max(16,int(native*2.25/patch**2))
+    total_cap=3072
+    free_mib=None
+    if str(device).startswith("cuda") and torch.cuda.is_available():
+        gc.collect()
+        torch.cuda.empty_cache()
+        try:
+            free,_=torch.cuda.mem_get_info(device)
+            free_mib=round(free/2**20,1)
+            if free_mib<4096:
+                total_cap=1536
+            elif free_mib<6144:
+                total_cap=2304
+        except (RuntimeError,TypeError):
+            pass
+    high=max(16,min(512,native_cap,total_cap//max(1,len(images))))
+    low=max(16,min(384,int(high*.60)))
+    return {"low":low,"high":high,"native_token_cap":native_cap,"max_total_tokens":total_cap,
+            "free_cuda_mib":free_mib,"comparison_planned":high>low}
+
+
 def run_trial(generator: ReviewGenerator, processor: Any, root: Path, images: list[Image.Image],
               prompt: str, *, constrain: bool, budget: int | None=None,
               rows: list[dict[str,Any]] | None=None, expected: str | None=None) -> dict[str,Any]:
@@ -257,6 +336,9 @@ def run_trial(generator: ReviewGenerator, processor: Any, root: Path, images: li
         if len(images)<3:
             raise ValueError("Too few distinct readable frames")
         if cuda:
+            gc.collect()
+            torch.cuda.empty_cache()
+            trial["cuda_allocated_before_mib"]=round(torch.cuda.memory_allocated(generator.device)/2**20,1)
             torch.cuda.reset_peak_memory_stats(generator.device)
         raw,meta=generator.generate(images,prompt=prompt,constrain=constrain,image_token_budget=budget,
             schema=action_schema(len(images)) if constrain and rows is not None else None,
@@ -294,9 +376,10 @@ def run_trial(generator: ReviewGenerator, processor: Any, root: Path, images: li
         trial.update(status="failed",error=f"{type(exc).__name__}: {exc}")
     finally:
         trial["seconds"]=time.perf_counter()-start
-        if trial["status"]=="failed" and cuda:
+        if cuda:
             gc.collect()
             torch.cuda.empty_cache()
+            trial["cuda_reserved_after_cleanup_mib"]=round(torch.cuda.memory_reserved(generator.device)/2**20,1)
     return trial
 
 
@@ -304,14 +387,16 @@ def compare_resolution(low: dict[str,Any],high: dict[str,Any]) -> dict[str,Any]:
     a,b=low.get("generation",{}),high.get("generation",{})
     same=a.get("frame_sha256") is not None and a.get("frame_sha256")==b.get("frame_sha256")
     low_sizes=low.get("projected_sizes",[]);high_sizes=high.get("projected_sizes",[])
+    low_budget=low.get("requested_image_tokens") or LOW_TOKENS
+    high_budget=high.get("requested_image_tokens") or HIGH_TOKENS
     deltas=[]
     for x,y in zip(low_sizes,high_sizes):
         lw,lh=x["processor_size"]; hw,hh=y["processor_size"]
         higher=(x["frame"]==y["frame"] and lw<=hw and lh<=hh and lw*lh<hw*hh
                 and y["visual_tokens"]>x["visual_tokens"]
                 and x["pixel_values_sha256"]!=y["pixel_values_sha256"]
-                and .80*LOW_TOKENS<=x["visual_tokens"]<=LOW_TOKENS
-                and .80*HIGH_TOKENS<=y["visual_tokens"]<=HIGH_TOKENS)
+                and .80*low_budget<=x["visual_tokens"]<=low_budget
+                and .80*high_budget<=y["visual_tokens"]<=high_budget)
         deltas.append({"frame":x["frame"],"low_size":[lw,lh],"high_size":[hw,hh],
                        "low_tokens":x["visual_tokens"],"high_tokens":y["visual_tokens"],
                        "token_delta":y["visual_tokens"]-x["visual_tokens"],"higher":higher})
@@ -339,10 +424,13 @@ def verify_agreement(reference: dict[str,Any], verifier: dict[str,Any]) -> dict[
     if (reference.get("status")!="reviewed" or verifier.get("status")!="reviewed"
             or a.get("evidence") in (None,"unknown") or b.get("evidence") in (None,"unknown")):
         reasons.append("independent_evidence_insufficient")
-    if (a.get("evidence"),a.get("category"))!=(b.get("evidence"),b.get("category")):
+    if (a.get("evidence"),a.get("category"),a.get("actor"))!=(b.get("evidence"),b.get("category"),b.get("actor")):
         reasons.append("independent_verdict_disagreement")
     if not set(a.get("supported_frames",[])) & set(b.get("supported_frames",[])):
         reasons.append("no_shared_supported_frame")
+    if a.get("evidence")==b.get("evidence")=="visible_contact" and not set(
+            a.get("contact_frames",a.get("supported_frames",[]))) & set(b.get("contact_frames",b.get("supported_frames",[]))):
+        reasons.append("no_shared_supported_contact_frame")
     return {"evidence":"unknown","category":"unknown","status":"abstained","reasons":reasons} if reasons else dict(b)
 
 
@@ -364,11 +452,19 @@ def reference_labels(path: Path, snapshot: list[dict[str,Any]]) -> dict[int,dict
         evidence=entry.get("expected");category=entry.get("expected_category")
         if evidence is None and category is None:
             continue
-        compatible={"visible_contact":CONTACT_CATEGORIES,"visible_corner":("corner_kick",),
+        compatible={"visible_contact":AUDIT_CONTACT_CATEGORIES,"visible_corner":("corner_kick",),
                     "visible_no_contact":("none",)}
         if evidence not in compatible or (category is not None and category not in compatible[evidence]):
             raise ValueError(f"Invalid reference evidence/category for candidate {index}")
         result[index]={"expected":evidence,"expected_category":category}
+        if "expected_actions" in entry and entry["expected_actions"] is not None:
+            actions=entry["expected_actions"]
+            if not isinstance(actions,list) or any(a not in (*AUDIT_CONTACT_CATEGORIES,"field_player_contact") for a in actions):
+                raise ValueError(f"Invalid reference action sequence for candidate {index}")
+            keeper_actions=[a for a in actions if a!="field_player_contact"]
+            if (evidence=="visible_contact" and not keeper_actions) or (evidence!="visible_contact" and keeper_actions):
+                raise ValueError(f"Reference action sequence contradicts evidence for candidate {index}")
+            result[index]["expected_actions"]=actions
     if not result:
         raise ValueError("Reference file contains no confirmed labels")
     return result
@@ -381,7 +477,7 @@ def reference_template(snapshot: list[dict[str,Any]],selected: list[tuple[int,Ca
         entries.append({"index":index,"candidate_id":candidate.candidate_id,
                         "source":source.name,"source_local_trigger":local,
                         "start":candidate.start,"trigger":candidate.trigger_time,"end":candidate.end,
-                        "expected":None,"expected_category":None})
+                        "expected":None,"expected_category":None,"expected_actions":None})
     return {"snapshot_sha256":snapshot_hash(snapshot),"labels":entries}
 
 
@@ -405,6 +501,91 @@ def label_metrics(results: list[dict[str,Any]],name: str) -> dict[str,int]:
             "human_label_abstained":abstained,"human_label_wrong":wrong,
             "human_category_total":category_total,"human_category_matches":category_matches,
             "human_category_wrong":category_wrong}
+
+
+def prepare_episode(manifest: Any,candidate: Candidate,episode: Episode,count: int,store: AnalysisStore,
+                    tracks: list[list[BallObservation]],detector: NativeBallDetector,
+                    search_plan: list[tuple[float,float,float]],remaining: list[int],
+                    *,manual: bool=False) -> tuple[Episode,list[Image.Image],list[dict[str,Any]],dict[str,Any],list[tuple[Episode,list[list[BallObservation]]]]]:
+    """Decode first, then decide if local/wider retries are warranted.
+
+    Keep retry observations separate from cached tracks. A retry in a distant
+    window proposes another episode, never replaces the originally sampled
+    action or silently changes its reference time.
+    """
+    center=episode.center
+    images,rows=focused_sequence(manifest,candidate,center,count,store,tracks)
+    initial=actual_coverage(rows)
+    best=initial
+    report={"status":"not_needed","cached_coverage":contact_coverage(tracks,center),
+            "decoded_coverage":initial,"attempts":[],"used":False}
+    discovered=[]
+    if initial["adequate"] and not episode.reason.endswith("unverified"):
+        return episode,images,rows,report,discovered
+    for target,radius,padding in search_plan:
+        if remaining[0]<=0:
+            break
+        remaining[0]-=1
+        report["status"]="completed"
+        try:
+            retry,attempt=retry_ball_observations(manifest,store,candidate,target,detector,radius=radius,padding=padding)
+            rt=build_tracks(retry)
+            start=max(float(candidate.review_start),target-radius)
+            end=min(float(candidate.review_end),float(candidate.review_source_end),target+radius)
+            proposals=action_episodes(rt,target,start,end,max_episodes=1) if end>start else []
+            retry_episode=proposals[0] if proposals else Episode(target,"retry_unverified",None,"unknown",0.)
+            if manual:
+                retry_episode=episode
+            attempt["tracks"]=track_report(rt)
+            attempt["episode"]=asdict(retry_episode)
+            attempt["used"]=False
+            if abs(retry_episode.center-center)>1.25:
+                if retry_episode.track is not None and not retry_episode.reason.endswith("unverified"):
+                    discovered.append((retry_episode,rt))
+                attempt["separate_episode"]=True
+            else:
+                retry_images,retry_rows=focused_sequence(manifest,candidate,retry_episode.center,count,store,rt)
+                coverage=actual_coverage(retry_rows)
+                attempt["decoded_coverage"]=coverage
+                if coverage_rank(coverage)>coverage_rank(best):
+                    episode,images,rows,best=retry_episode,retry_images,retry_rows,coverage
+                    report["used"]=attempt["used"]=True
+            report["attempts"].append(attempt)
+            if best["adequate"] and not episode.reason.endswith("unverified"):
+                break
+        except Exception as exc:
+            report["attempts"].append({"status":"failed","center":target,"error":f"{type(exc).__name__}: {exc}"})
+    if not report["attempts"]:
+        report["status"]="budget_exhausted"
+    elif any(a["status"]=="failed" for a in report["attempts"]):
+        report["status"]="failed"
+    report["selected_decoded_coverage"]=best
+    return episode,images,rows,report,discovered
+
+
+def chain_metrics(results: list[dict[str,Any]]) -> dict[str,Any]:
+    rows=[]
+    for result in results:
+        expected=result.get("expected_actions")
+        if expected is None:
+            continue
+        decision=result.get("episode_decision",{})
+        actual=[a["action"] for a in decision.get("actions",[])]
+        expected_keeper=[a for a in expected if a!="field_player_contact"]
+        actual_keeper=[a for a in actual if a!="field_player_contact"]
+        cursor=0
+        for action in actual:
+            if cursor<len(expected) and action==expected[cursor]:
+                cursor+=1
+        correct=cursor==len(expected) and actual_keeper==expected_keeper and (
+            bool(expected_keeper) or decision.get("evidence")=="visible_no_contact")
+        rows.append({"index":result["index"],"expected":expected,"actual":actual,
+                     "ordered_match":correct,"matched_prefix":cursor,
+                     "abstained":decision.get("evidence")=="unknown",
+                     "keeper_false_positive":not expected_keeper and bool(actual_keeper)})
+    return {"total":len(rows),"ordered_matches":sum(r["ordered_match"] for r in rows),
+            "abstained":sum(r["abstained"] for r in rows),"keeper_false_positives":sum(r["keeper_false_positive"] for r in rows),
+            "results":rows}
 
 
 def audit_evidence(source: Path, output: Path, config: dict[str,Any], *, indices: list[int] | None=None,
@@ -440,11 +621,13 @@ def audit_evidence(source: Path, output: Path, config: dict[str,Any], *, indices
                 raise ValueError("A labeled action must not span source boundaries")
         parent=output/"debug"/"qwen_evidence_audit";parent.mkdir(parents=True,exist_ok=True)
         root=Path(mkdtemp(prefix="run_",dir=parent))
-        report: dict[str,Any]={"status":"running","version":"0.16.34","selection":"labels" if labels else "snapshot",
+        report: dict[str,Any]={"status":"running","version":"0.16.35","selection":"labels" if labels else "snapshot",
             "selected":[i for i,_,_ in selected],"results":[],"report":str(root/"report.json"),
             "note":"No cached decisions or clips are modified. Tracking is corroboration, not proof; unlabeled results are not accuracy."}
         if not labels:
             template=reference_template(snapshot,selected,manifest)
+            for entry in template["labels"]:
+                entry.update(reference.get(entry["index"],{}))
             report["reference_template"]=template
             (root/"reference_labels.json").write_text(json.dumps(template,indent=2,ensure_ascii=False),encoding="utf-8")
         def save() -> None:
@@ -458,7 +641,7 @@ def audit_evidence(source: Path, output: Path, config: dict[str,Any], *, indices
             detector=NativeBallDetector(config)
             for ordinal,(index,candidate,expected) in enumerate(selected):
                 expected=reference.get(index,{}).get("expected",expected)
-                result={"index":index,"candidate":candidate.as_dict(),"expected":expected,"expected_category":reference.get(index,{}).get("expected_category"),"trials":{}}
+                result={"index":index,"candidate":candidate.as_dict(),"expected":expected,"expected_category":reference.get(index,{}).get("expected_category"),"expected_actions":reference.get(index,{}).get("expected_actions"),"trials":{}}
                 report["results"].append(result)
                 trials=result["trials"]
                 try:
@@ -468,37 +651,29 @@ def audit_evidence(source: Path, output: Path, config: dict[str,Any], *, indices
                     source_end=float(candidate.review_source_end)
                     tracks=build_tracks(cached_observations(store,start,min(source_end,math.nextafter(end,math.inf)),confidence))
                     result["ball_tracks"]=track_report(tracks)
-                    center,reason=(candidate.trigger_time,"manual_contact") if labels else choose_contact(tracks,candidate.trigger_time,start,min(end,source_end))
-                    original_coverage=contact_coverage(tracks,center)
-                    result["local_redetection"]={"status":"not_needed","cached_coverage":original_coverage}
-                    if not original_coverage["adequate"] or reason.endswith("unverified"):
-                        retry_report={"status":"failed","cached_coverage":original_coverage}
-                        try:
-                            if progress: progress(ordinal/len(selected),f"Native Ball ROI {index}")
-                            retry,retry_report=retry_ball_observations(manifest,store,candidate,center,detector)
-                            retry_tracks=build_tracks(retry)
-                            retry_center,retry_reason=(center,"manual_contact") if labels else choose_contact(
-                                retry_tracks,center,start,min(end,source_end))
-                            retry_coverage=contact_coverage(retry_tracks,retry_center)
-                            retry_report.update(cached_coverage=original_coverage,coverage=retry_coverage,
-                                                tracks=track_report(retry_tracks),used=False)
-                            # Never combine unrelated detector hypotheses or replace
-                            # coherent cached evidence with low-confidence noise.
-                            if retry_coverage["adequate"] and not original_coverage["adequate"]:
-                                tracks=retry_tracks;center=retry_center;reason=retry_reason
-                                retry_report["used"]=True
-                        except Exception as exc:
-                            retry_report.update(status="failed",error=f"{type(exc).__name__}: {exc}")
-                        result["local_redetection"]=retry_report
-                    result["selected_contact_coverage"]=contact_coverage(tracks,center)
-                    result["selected_ball_source"]="native_roi" if result["local_redetection"].get("used") else "cache"
+                    end=min(end,source_end)
+                    if labels:
+                        anchor,_=observation_at(tracks,candidate.trigger_time)
+                        plans=[Episode(candidate.trigger_time,"manual_contact",anchor.track if anchor else None,
+                                       anchor.actor if anchor else "unknown",10.)]
+                    else:
+                        plans=action_episodes(tracks,candidate.trigger_time,start,end)
+                    result["episode_plan"]=[asdict(p) for p in plans]
+                    primary=max(plans,key=lambda p:p.score)
+                    remaining=[3]  # 75 native decoder/predictor frames per candidate at most
+                    search=retry_centers(primary.center,start,end,float(candidate.action_end or end),plans)
+                    primary,images,rows,retry,discovered=prepare_episode(manifest,candidate,primary,count,store,tracks,
+                        detector,search,remaining,manual=bool(labels))
+                    result["local_redetection"]=retry
+                    center,reason=primary.center,primary.reason
+                    result["selected_contact_coverage"]=retry.get("selected_decoded_coverage",retry["decoded_coverage"])
+                    result["selected_ball_source"]="native_roi" if retry.get("used") else "cache"
                     result["contact_anchor"]={"timestamp":center,"reason":reason,"original_trigger":candidate.trigger_time}
                     base_rows=[]
                     base_times=sorted({min(t,math.nextafter(source_end,-math.inf)) for t in review_timestamps(candidate,count)})
                     baseline=extract_frames(manifest,candidate,count,store.keeper_box_at,
                         lambda t:store.ball_box_at(t,minimum_confidence=confidence),timestamps=base_times,capture_metadata=base_rows)
                     result["baseline_frames"]=base_rows
-                    images,rows=focused_sequence(manifest,candidate,center,count,store,tracks)
                     result["focused_frames"]=rows
                     result["frame_coverage"]=frame_coverage(rows)
                     result["frame_coverage"].update(
@@ -515,16 +690,23 @@ def audit_evidence(source: Path, output: Path, config: dict[str,Any], *, indices
                         save()
                     run("baseline",baseline,review_prompt(len(baseline)),True)
                     prompt=structured_prompt(len(images))
-                    run("roi_low",images,prompt,True,LOW_TOKENS,rows)
-                    run("roi_high",images,prompt,True,HIGH_TOKENS,rows)
-                    result["resolution_comparison"]=compare_resolution(trials["roi_low"],trials["roi_high"])
-                    budget=HIGH_TOKENS if result["resolution_comparison"]["comparable"] else LOW_TOKENS
+                    budgets=adaptive_budgets(images,processor,device)
+                    result["budgets"]=budgets
+                    low,high=budgets["low"],budgets["high"]
+                    run("roi_low",images,prompt,True,low,rows)
+                    if budgets["comparison_planned"]:
+                        run("roi_high",images,prompt,True,high,rows)
+                        result["resolution_comparison"]=compare_resolution(trials["roi_low"],trials["roi_high"])
+                    else:
+                        trials["roi_high"]={"status":"skipped_native_budget","requested_image_tokens":high}
+                        result["resolution_comparison"]={"comparable":False,"status":"skipped_native_budget"}
+                    budget=high if result["resolution_comparison"]["comparable"] else low
                     result["verification_budget"]=budget
                     run("observations",images,descriptive_prompt(len(images)),False,budget,rows)
                     # Free-text remains diagnostic only: never forward its
                     # unverified claims into the independent verifier.
                     run("verified",images,structured_prompt(len(images),verification=True),True,budget,rows)
-                    reference_trial=trials["roi_high" if budget==HIGH_TOKENS else "roi_low"]
+                    reference_trial=trials["roi_high" if result["resolution_comparison"]["comparable"] else "roi_low"]
                     verified=trials["verified"]
                     result["verification_same_processor_pixels"]=same_processor_pixels(reference_trial,verified)
                     result["observation_same_processor_pixels"]=same_processor_pixels(trials["observations"],verified)
@@ -533,6 +715,35 @@ def audit_evidence(source: Path, output: Path, config: dict[str,Any], *, indices
                     verified["matches_expected"]=(verified["gated"]["evidence"]==expected) if expected is not None else None
                     if not result["verification_same_processor_pixels"] and verified["status"]=="reviewed":
                         verified["status"]="reference_input_mismatch"
+                    phases=[{"center":center,"hypothesis":asdict(primary),"gated":verified["gated"],"primary":True}]
+                    if not labels:
+                        queued=[(p,tracks) for p in plans if abs(p.center-center)>=1.25]+discovered
+                        # Distinct discovered times and previously planned phases.
+                        while queued and len(phases)<MAX_EPISODES:
+                            ep,ep_tracks=queued.pop(0)
+                            if any(abs(ep.center-p["center"])<1.25 for p in phases):
+                                continue
+                            ep,ep_images,ep_rows,ep_retry,again=prepare_episode(manifest,candidate,ep,count,store,ep_tracks,
+                                detector,[(ep.center,1.2,3.0)],remaining)
+                            queued.extend(again)
+                            if any(abs(ep.center-p["center"])<1.25 for p in phases):
+                                continue
+                            ep_budget=adaptive_budgets(ep_images,processor,device)["low"]
+                            if progress: progress(ordinal/len(selected),f"Qwen Evidence {index}: weitere Aktion")
+                            first=run_trial(generator,processor,root,ep_images,structured_prompt(len(ep_images)),
+                                            constrain=True,budget=ep_budget,rows=ep_rows)
+                            independent=run_trial(generator,processor,root,ep_images,structured_prompt(len(ep_images),verification=True),
+                                                  constrain=True,budget=ep_budget,rows=ep_rows)
+                            phases.append({"center":ep.center,"hypothesis":asdict(ep),"frames":ep_rows,"local_redetection":ep_retry,
+                                           "budget":ep_budget,"review":first,"verified":independent,
+                                           "gated":verify_agreement(first,independent)})
+                    for phase in phases:
+                        phase_source,phase_local=manifest.locate(phase["center"])
+                        phase["source"]=phase_source.name
+                        phase["source_local_center"]=phase_local
+                    result["episodes"]=sorted(phases,key=lambda p:p["center"])
+                    result["episode_decision"]=episode_decision(phases)
+                    result["retry_frames_budget_used"]=(3-remaining[0])*25
                     save()
                 except Exception as exc:
                     result.update(status="failed",error=f"{type(exc).__name__}: {exc}")
@@ -542,9 +753,18 @@ def audit_evidence(source: Path, output: Path, config: dict[str,Any], *, indices
                 "decisive_gated":sum(t.get("gated",{}).get("evidence") not in (None,"unknown") for t in trials),
                 **(label_metrics(report["results"],name) if name!="observations" else {"human_label_total":0})}
                 for name in TRIAL_NAMES for trials in [[r["trials"].get(name,{}) for r in report["results"]]]}
-            report["status"]="completed" if all(r.get("status")!="failed" and r.get("resolution_comparison",{}).get("comparable")
+            report["summary"]["action_chain"]=chain_metrics(report["results"])
+            report["summary"]["episode_labels"]=label_metrics([
+                {**r,"trials":{"aggregate":{"gated":r.get("episode_decision",{})}}}
+                for r in report["results"]],"aggregate")
+            report["summary"]["episodes"]={"reviewed":sum(len(r.get("episodes",[])) for r in report["results"]),
+                "decisive":sum(r.get("episode_decision",{}).get("evidence") not in (None,"unknown") for r in report["results"])}
+            report["status"]="completed" if all(r.get("status")!="failed" and (r.get("resolution_comparison",{}).get("comparable") or
+                    r.get("resolution_comparison",{}).get("status")=="skipped_native_budget")
                 and r.get("local_redetection",{}).get("status")!="failed"
-                and len(r["trials"])==len(TRIAL_NAMES) and all(t["status"] in {"reviewed","observed"} for t in r["trials"].values()) for r in report["results"]) else "completed_with_errors"
+                and len(r["trials"])==len(TRIAL_NAMES) and all(t["status"] in {"reviewed","observed","skipped_native_budget"} for t in r["trials"].values())
+                and all(p.get("primary") or (p["review"]["status"]==p["verified"]["status"]=="reviewed"
+                    and p["local_redetection"]["status"]!="failed") for p in r.get("episodes",[])) for r in report["results"]) else "completed_with_errors"
         except QwenLoadError as exc:
             report.update(status="load_failed",load=exc.report,error=str(exc))
         save()
