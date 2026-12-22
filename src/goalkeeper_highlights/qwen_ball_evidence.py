@@ -166,19 +166,80 @@ def choose_contact(tracks: list[list[BallObservation]], trigger: float, start: f
     """Favor credible close approach/departure, not a persistent shoe box."""
     options=[]
     for track in tracks:
-        for i,item in enumerate(track):
+        for item in track:
             if not start<=item.timestamp<end or not supported(item) or item.gap is None or item.gap>.45:
                 continue
-            nearby=[other for other in track if 0<abs(other.timestamp-item.timestamp)<=.35 and other.gap is not None]
+            unique,_=observation_at(tracks,item.timestamp,tolerance=.025)
+            if unique is not item:
+                continue
+            nearby=[other for other in track if 0<abs(other.timestamp-item.timestamp)<=.45 and other.gap is not None
+                    and start<=other.timestamp<end]
+            before=[other for other in nearby if other.timestamp<item.timestamp]
+            after=[other for other in nearby if other.timestamp>item.timestamp]
             variation=max((abs(other.gap-item.gap) for other in nearby),default=0.)
             movement=max((displacement(other,item)/item.keeper_height for other in nearby),default=0.)
             if variation<.04 and movement<.08:
                 continue
-            score=2*min(variation,.65)+min(movement,.6)-item.gap-.025*abs(item.timestamp-trigger)
-            options.append((score,-abs(item.timestamp-trigger),item.timestamp))
+            # Closest plausible contact first, not the earliest high-speed
+            # approach. Prefer a local minimum with temporal evidence on both
+            # sides; trigger proximity only resolves otherwise similar options.
+            bracketed=bool(before and after)
+            approach=max((other.gap-item.gap for other in before),default=0.)
+            departure=max((other.gap-item.gap for other in after),default=0.)
+            score=(.25*bracketed - 2*item.gap + .35*min(.5,max(approach,0.))
+                   + .25*min(.5,max(departure,0.)) + .15*min(movement,.6)
+                   - .012*abs(item.timestamp-trigger))
+            options.append((item.gap<=.18,score,-abs(item.timestamp-trigger),item.timestamp))
     if not options:
         return min(max(trigger,start),math.nextafter(end,-math.inf)),"heuristic_trigger_unverified"
-    return max(options)[2],"supported_near_keeper_motion"
+    close,_,_,center=max(options)
+    return center,"supported_near_keeper_motion" if close else "approach_only_unverified"
+
+
+def trajectory_timestamps(tracks: list[list[BallObservation]], center: float, start: float,
+                          end: float, count: int, fallback: list[float]) -> list[float]:
+    """Reserve before/contact/after samples on one unambiguous trajectory.
+
+    Fill missing phases with chronological context without manufacturing a
+    track. The decoder still checks alignment and unique frame identity.
+    """
+    anchor,_=observation_at(tracks,center)
+    if anchor is None:
+        return fallback
+    eligible=[]
+    for item in tracks[anchor.track]:
+        if not start<=item.timestamp<end or abs(item.timestamp-center)>.95:
+            continue
+        observed,_=observation_at(tracks,item.timestamp,tolerance=.025)
+        if observed is item:
+            eligible.append(item.timestamp)
+    selected={anchor.timestamp} if anchor.timestamp in eligible else set()
+    for offset in (-.12,.12,-.28,.28,-.55,.55,-.9,.9):
+        if len(selected)>=count:
+            break
+        side=[t for t in eligible if t not in selected and (t-center)*offset>0]
+        if side:
+            selected.add(min(side,key=lambda t:abs(t-center-offset)))
+    for t in sorted(fallback,key=lambda t:abs(t-center)):
+        if len(selected)>=count:
+            break
+        if start<=t<end and all(abs(t-other)>=.035 for other in selected):
+            selected.add(t)
+    return sorted(selected)
+
+
+def contact_coverage(tracks: list[list[BallObservation]], center: float) -> dict[str,Any]:
+    anchor,reason=observation_at(tracks,center)
+    if anchor is None:
+        return {"adequate":False,"reason":reason,"before":0,"after":0}
+    samples=[item for item in tracks[anchor.track] if abs(item.timestamp-center)<=.95
+             and observation_at(tracks,item.timestamp,tolerance=.025)[0] is item]
+    before=sum(item.timestamp<center for item in samples)
+    after=sum(item.timestamp>center for item in samples)
+    near=any(item.gap is not None and item.gap<=.18 and abs(item.timestamp-center)<=.15 for item in samples)
+    adequate=near and before>=2 and after>=2
+    return {"adequate":adequate,"reason":"bracketed_close_trajectory" if adequate else "insufficient_contact_coverage",
+            "before":before,"after":after,"track":anchor.track,"near_keeper":near}
 
 
 def track_report(tracks: list[list[BallObservation]]) -> dict[str,Any]:

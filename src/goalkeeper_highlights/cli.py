@@ -42,6 +42,7 @@ def parser() -> argparse.ArgumentParser:
     analyze.add_argument("--qwen-precision", choices=["auto", "4bit", "fp16", "bf16"], help="Exact Qwen CUDA precision; auto retains the configured fallback")
     analyze.add_argument("--qwen-confirmed-actions", type=Path, help="JSON file of manually labeled action windows; isolated Qwen review")
     analyze.add_argument("--qwen-input-audit", action="store_true", help="Isolated visual input/prompt A/B on cached detection (BF16 by default)")
+    analyze.add_argument("--qwen-reference-labels", type=Path, help="Confirmed labels for identical snapshot candidates in Qwen evidence audit")
     analyze.add_argument("--qwen-evidence-audit", action="store_true", help="Isolated P0 ball-track, ROI, resolution and two-stage evidence experiment")
     analyze.add_argument("--qwen-audit-indices", nargs="+", type=int, help="1-based preclassification candidate numbers for either Qwen audit; default: three distributed visual-review candidates")
     analyze.add_argument("--qwen-compare", action="store_true", help="Compare 4-bit/FP16/BF16 on cached detection without exporting clips (requires --reclassify-only)")
@@ -351,6 +352,8 @@ def main() -> int:
         else:
             if args.qwen_input_audit and args.qwen_evidence_audit:
                 raise ValueError("Choose only one Qwen audit")
+            if args.qwen_reference_labels and (not args.qwen_evidence_audit or args.qwen_confirmed_actions):
+                raise ValueError("--qwen-reference-labels requires --qwen-evidence-audit without --qwen-confirmed-actions")
             if args.qwen_audit_indices is not None and not (args.qwen_input_audit or args.qwen_evidence_audit):
                 raise ValueError("--qwen-audit-indices requires a Qwen audit")
             if (args.qwen_input_audit or args.qwen_evidence_audit) and (args.qwen_compare or args.overwrite or args.qwen is False
@@ -418,8 +421,8 @@ def main() -> int:
                 progress = TerminalProgress()
                 try:
                     audit = audit_evidence(video, output, cfg, indices=args.qwen_audit_indices,
-                                           labels=args.qwen_confirmed_actions, ffmpeg=args.ffmpeg, ffprobe=args.ffprobe,
-                                           progress=progress.update)
+                                           labels=args.qwen_confirmed_actions, references=args.qwen_reference_labels,
+                                           ffmpeg=args.ffmpeg, ffprobe=args.ffprobe, progress=progress.update)
                 finally:
                     progress.close()
                 print(f"Qwen Evidence Audit: {audit['status']} — {audit['report']}")

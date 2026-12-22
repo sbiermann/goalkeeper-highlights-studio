@@ -109,14 +109,19 @@ def test_generator_passes_size_and_action_schema(monkeypatch):
         image_processor=SimpleNamespace(patch_size=14,merge_size=2)
         def apply_chat_template(self,*a,**kw): return "text"
         def __call__(self,**kw):
-            sizes.append(kw["images_kwargs"]["size"])
-            return {"input_ids":torch.tensor([[1,2]]),"image_grid_thw":torch.tensor([[1,40,40]])}
+            assert kw["images_kwargs"]=={"do_resize":False}
+            assert self.image_processor.do_resize is False
+            sizes.append(kw["images"][0].size)
+            # Simulate the real grid, then an ignored resize on the next call.
+            w,h=kw["images"][0].size
+            grid=[[1,h//14,w//14]] if len(sizes)==1 else [[1,40,40]]
+            return {"input_ids":torch.tensor([[1,2]]),"image_grid_thw":torch.tensor(grid)}
         def batch_decode(self,*a,**kw): return ["answer"]
     class Model:
         def generate(self,**kw): return torch.tensor([[1,2,4]])
     generator=qwen_review.ReviewGenerator(Processor(),Model(),"cpu",{})
     _,meta=generator.generate([Image.new("RGB",(4,4))],prompt="test",schema=audit.action_schema(1),image_token_budget=768)
-    assert sizes==[{"shortest_edge":512*784,"longest_edge":768*784}]
+    assert sizes==[tuple(meta["prepared_image_sizes"][0])]
     assert schema_seen[0]["properties"]["action"]["enum"]==list(audit.ACTIONS)
     assert meta["requested_image_tokens"]==768
     with pytest.raises(ValueError,match="ignored"):
@@ -184,12 +189,11 @@ def test_complete_read_only_audit_with_two_sources(tmp_path,monkeypatch):
         device="cpu"
         def __init__(self,*args): pass
         def generate(self,images,*,prompt,constrain,image_token_budget,schema,input_audit):
-            kwargs={}
             if image_token_budget:
-                kwargs["size"]={"shortest_edge":max(256,image_token_budget*2//3)*784,"longest_edge":image_token_budget*784}
+                prepared=qwen_review.budgeted_images(images,image_token_budget,14,2)
+                inputs=processor(images=prepared,return_tensors="pt",do_resize=False)
             else:
-                kwargs["size"]={"shortest_edge":256*784,"longest_edge":384*784}
-            inputs=processor(images=images,return_tensors="pt",**kwargs)
+                inputs=processor(images=images,return_tensors="pt",size={"shortest_edge":256*784,"longest_edge":384*784})
             digest=hashlib.sha256(b"".join(im.tobytes() for im in images)).hexdigest()
             calls.append((image_token_budget,constrain,schema))
             data={"evidence_frames":[2,3],"confidence":.9,"quality_score":.8,"description":"Ball near keeper"}
@@ -214,7 +218,16 @@ def test_complete_read_only_audit_with_two_sources(tmp_path,monkeypatch):
     names=[]
     for file in result["archives"]:
         with ZipFile(file) as z:
-            names.extend(n for n in z.namelist() if n!="report.json")
+            names.extend(n for n in z.namelist() if n not in ("report.json","reference_labels.json"))
     assert len(names)==len(set(names))
     assert all(p.startswith("previews/") and p.endswith(".png") for p in names)
+    label_path=Path(result["report"]).parent/"reference_labels.json"
+    reference=json.loads(label_path.read_text())
+    reference["labels"][0].update(expected="visible_contact",expected_category="catch")
+    label_path.write_text(json.dumps(reference))
+    labeled=audit.audit_evidence(source,output,cfg,references=label_path)
+    assert labeled["results"][0]["contact_anchor"]==entry["contact_anchor"]
+    assert labeled["results"][0]["expected_category"]=="catch"
+    assert labeled["summary"]["verified"]["human_label_total"]==1
+    assert database.read_bytes()==original
     assert parser().parse_args(["analyze","video","--qwen-evidence-audit"]).qwen_evidence_audit

@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import re
 from typing import Any, Callable
 
@@ -152,6 +153,63 @@ class ConstraintError(RuntimeError):
     """Only errors from the JSON grammar may fall back to prompt-only output."""
 
 
+def budgeted_images(images: list[Any], budget: int, patch: int, merge: int) -> list[Any]:
+    """Prepare a deterministic, aspect-preserving model grid near the token budget.
+
+    The native images remain untouched. Qwen's spatial merge requires both
+    dimensions to be multiples of patch*merge. Never rely on processor kwargs
+    alone: some Transformers releases ignore nested resize settings.
+    """
+    from PIL import Image
+
+    if not 256 <= budget <= 1024 or min(patch, merge) <= 0:
+        raise ValueError("Invalid audit image-token budget or patch geometry")
+    factor = patch * merge
+    prepared = []
+    for image in images:
+        w, h = image.size
+        # Round the ideal aspect-preserving grid down, then fill the longer
+        # axis without exceeding budget. Very thin crops remain at least 1 cell.
+        gw = min(budget, max(1, int(math.sqrt(budget * w / h))))
+        gh = min(budget // gw, max(1, round(gw * h / w)))
+        gw = min(budget // gh, max(gw, round(gh * w / h)))
+        size = (gw * factor, gh * factor)
+        if gw * gh < .80 * budget:
+            # For small integer grids, choose the aspect-closest sufficiently
+            # dense alternative instead of silently underusing the budget.
+            options = [(x, budget // x) for x in range(1, budget + 1)
+                       if x * (budget // x) >= .80 * budget]
+            gw, gh = min(options, key=lambda pair: abs(math.log((pair[0]/pair[1])/(w/h))))
+            size = (gw * factor, gh * factor)
+        prepared.append(image.resize(size, Image.Resampling.BICUBIC))
+    return prepared
+
+
+def process_budgeted_images(processor: Any, text: str, images: list[Any], budget: int) -> tuple[Any, list[list[int]]]:
+    image_processor = processor.image_processor
+    patch, merge = int(image_processor.patch_size), int(image_processor.merge_size)
+    prepared = budgeted_images(images, budget, patch, merge)
+    expected = [[1, im.height // patch, im.width // patch] for im in prepared]
+    # The explicitly sized pixels are the input, not a min/max hint. Also set
+    # the instance default for versions that ignore images_kwargs. Restore it
+    # even if preprocessing fails, so ordinary production calls are unchanged.
+    missing = object()
+    original = getattr(image_processor, "do_resize", missing)
+    try:
+        image_processor.do_resize = False
+        inputs = processor(text=[text], images=prepared, padding=True, return_tensors="pt",
+                           images_kwargs={"do_resize": False})
+    finally:
+        if original is missing:
+            del image_processor.do_resize
+        else:
+            image_processor.do_resize = original
+    grid = inputs["image_grid_thw"].tolist()
+    if grid != expected:
+        raise ValueError(f"Processor ignored prepared visual grid: expected {expected}, got {grid}")
+    return inputs, [list(im.size) for im in prepared]
+
+
 class ReviewGenerator:
     """Caches tokenizer vocabulary, but creates a fresh JSON parser per request."""
 
@@ -180,25 +238,11 @@ class ReviewGenerator:
         content.append({"type": "text", "text": review_prompt(len(images), reason) if prompt is None else prompt})
         messages = [{"role": "user", "content": content}]
         text = self.processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
-        processing: dict[str, Any] = {}
+        prepared_sizes = None
         if image_token_budget is not None:
-            if not 256 <= image_token_budget <= 1024:
-                raise ValueError("Audit image-token budget must be 256..1024")
-            image_processor = self.processor.image_processor
-            factor = int(image_processor.patch_size)*int(image_processor.merge_size)
-            # Set the minimum as well, otherwise small native crops stay at 256
-            # tokens in both runs. This tests higher visual-token resolution;
-            # upsampling never claims to recover missing native image detail.
-            processing["images_kwargs"] = {"size": {
-                "shortest_edge": max(256, image_token_budget*2//3)*factor**2,
-                "longest_edge": image_token_budget*factor**2}}
-        inputs = self.processor(text=[text], images=images, padding=True, return_tensors="pt", **processing)
-        if image_token_budget is not None:
-            grid = inputs["image_grid_thw"].tolist()
-            merge = int(self.processor.image_processor.merge_size)
-            tokens = [t*h*w//(merge*merge) for t,h,w in grid]
-            if len(tokens) != len(images) or max(tokens) > image_token_budget:
-                raise ValueError(f"Processor ignored requested visual-token limit: {tokens}")
+            inputs, prepared_sizes = process_budgeted_images(self.processor, text, images, image_token_budget)
+        else:
+            inputs = self.processor(text=[text], images=images, padding=True, return_tensors="pt")
         audit = input_audit(inputs) if input_audit is not None else None
         inputs = {key: value.to(self.device) if hasattr(value, "to") else value for key, value in inputs.items()}
         prompt_length = inputs["input_ids"].shape[1]
@@ -250,6 +294,7 @@ class ReviewGenerator:
             metadata["processor_audit"] = audit
         if image_token_budget is not None:
             metadata["requested_image_tokens"] = image_token_budget
+            metadata["prepared_image_sizes"] = prepared_sizes
         if self.cfg.get("record_frame_hashes", False):
             digest = hashlib.sha256()
             for image in images:
