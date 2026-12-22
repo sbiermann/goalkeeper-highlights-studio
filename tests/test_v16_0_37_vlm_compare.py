@@ -63,7 +63,7 @@ def test_comparison_read_only_and_load_failure_isolated(tmp_path,monkeypatch):
     original=database.read_bytes()
     (output/"goalkeeper_highlights.mp4").write_bytes(b"untouched")
     monkeypatch.setattr(compare,"prepare_source_timeline",lambda *a:manifest)
-    monkeypatch.setattr(compare,"action_episodes",lambda *a:[Episode(14.,"test",None,"unknown",0.)])
+    monkeypatch.setattr(compare,"prepare_ball_evidence",lambda *a:([],[Episode(14.,"test",None,"unknown",0.)],{"status":"completed"}))
     images=[Image.new("RGB",(80,100),(i*20,0,0)) for i in range(4)]
     rows=[{"frame":i,"decoder_aligned":True,"decoder_frame_index":i,"ball_track":1,
            "ball_timestamp":13+i*.1,"normalized_gap":1.,"actor":"away"} for i in range(1,5)]
@@ -80,6 +80,10 @@ def test_comparison_read_only_and_load_failure_isolated(tmp_path,monkeypatch):
             self.load_metadata={"precision":profile.precision}
         def generate(self,images,fps,mode,prompt):
             events.append(("review",self.name,mode,input_digest(images)))
+            if prompt.startswith("Locate"):
+                return json.dumps({"ball_frames":[1,2,3],"keeper_frames":[1,2,3]}),{"input_sha256":input_digest(images)}
+            if prompt.startswith("Inspect") and "Do not name an action" in prompt:
+                return json.dumps({"actor":"none","contact_frames":[],"body_part":"none","ball_before":"elsewhere","ball_after":"elsewhere"}),{"input_sha256":input_digest(images)}
             return json.dumps({"action":"no_contact","evidence_frames":[1,2,3],"confidence":.9,
                 "quality_score":.9,"description":"Ball away.","contact_frames":[],"body_part":"none",
                 "ball_before":"elsewhere","ball_after":"elsewhere"}),{"input_sha256":input_digest(images)}
@@ -90,7 +94,7 @@ def test_comparison_read_only_and_load_failure_isolated(tmp_path,monkeypatch):
     assert result["status"]=="completed_with_errors"
     assert result["models"]["qwen3-8b"]["status"]=="load_failed"
     assert result["models"]["qwen3-4b"]["status"]=="completed"
-    assert result["models"]["qwen3-4b"]["paired_inputs"]["same_native_input"]==2
+    assert result["models"]["qwen3-4b"]["paired_inputs"]["same_native_input"]==4
     assert result["models"]["qwen3-4b"]["summary"]["video"]["candidates"][0]["episode_decision"]["evidence"]=="visible_no_contact"
     assert len({e[3] for e in events if e[0]=="review"})==1
     assert events.index(("close","qwen25-3b"))<events.index(("load","qwen3-8b"))
@@ -123,5 +127,17 @@ def test_native_internvl_processor_preserves_video_frame_count():
         video_processor=InternVLVideoProcessor(),chat_template=template)
     backend=object.__new__(TransformersBackend);backend.profile=PROFILES["internvl35-8b"];backend.processor=processor
     images=[Image.new("RGB",(100,140),(i*20,0,0)) for i in range(4)]
-    _,record=backend.prepare(images,6.25,"video","Test")
+    # Exercise the actual InternVL vision forward/pixel shuffle, not just the processor.
+    from transformers import InternVLConfig, InternVLVisionConfig, InternVLForConditionalGeneration, Qwen2Config
+    import torch
+    vision=InternVLVisionConfig(hidden_size=16,intermediate_size=32,num_hidden_layers=1,
+                               num_attention_heads=2,image_size=(448,448))
+    language=Qwen2Config(vocab_size=32,hidden_size=16,intermediate_size=32,num_hidden_layers=1,
+                        num_attention_heads=2,num_key_value_heads=2)
+    backend.model=InternVLForConditionalGeneration(InternVLConfig(vision_config=vision,text_config=language))
+    inputs,record=backend.prepare(images,6.25,"video","Test")
     assert record["represented_frames"]==4 and record["temporal_frame_count_verified"]
+    assert record["pixel_values"]["shape"][-2:]==[448,448]
+    with torch.inference_mode():
+        features=backend.model.get_image_features(inputs["pixel_values"])
+    assert features.pooler_output.shape[:2]==(4,256)

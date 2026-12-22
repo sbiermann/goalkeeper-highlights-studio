@@ -47,6 +47,7 @@ def parser() -> argparse.ArgumentParser:
     analyze.add_argument("--qwen-audit-indices", nargs="+", type=int, help="1-based preclassification candidate numbers for either Qwen audit; default: three distributed visual-review candidates")
     analyze.add_argument("--vlm-compare", action="store_true", help="Compare local vision-language checkpoints on identical cached-source frames and native video input")
     analyze.add_argument("--vlm-frame-count", type=int, choices=[8,12,16], help="Frames per uniform comparison sequence (default: 12)")
+    analyze.add_argument("--vlm-ball-model", help="Optional local football-trained YOLO weights for native tiled diagnostic ball search")
     analyze.add_argument("--vlm-models", nargs="+", choices=["qwen25-3b","qwen3-4b","qwen3-8b","qwen35-9b","internvl35-8b","cosmos2-8b"], help="Subset of VLM comparison profiles; defaults to all six")
     analyze.add_argument("--qwen-compare", action="store_true", help="Compare 4-bit/FP16/BF16 on cached detection without exporting clips (requires --reclassify-only)")
     analyze.add_argument("--qwen-structured-output", action=argparse.BooleanOptionalAction, default=None,
@@ -355,8 +356,8 @@ def main() -> int:
         else:
             if sum((args.qwen_input_audit,args.qwen_evidence_audit,args.vlm_compare))>1:
                 raise ValueError("Choose only one visual audit")
-            if (args.vlm_models or args.vlm_frame_count is not None) and not args.vlm_compare:
-                raise ValueError("--vlm-models and --vlm-frame-count require --vlm-compare")
+            if (args.vlm_models or args.vlm_frame_count is not None or args.vlm_ball_model) and not args.vlm_compare:
+                raise ValueError("VLM model, frame-count and ball-model options require --vlm-compare")
             if args.vlm_compare and (not args.reclassify_only or args.qwen_precision is not None
                     or args.qwen_confirmed_actions or args.reassociate_persons):
                 raise ValueError("--vlm-compare requires --reclassify-only and controls its own model precision")
@@ -429,7 +430,7 @@ def main() -> int:
                 progress = TerminalProgress()
                 try:
                     comparison=compare_models(video,output,cfg,models=args.vlm_models,indices=args.qwen_audit_indices,
-                        references=args.qwen_reference_labels,frame_count=args.vlm_frame_count or 12,ffmpeg=args.ffmpeg,ffprobe=args.ffprobe,progress=progress.update)
+                        references=args.qwen_reference_labels,frame_count=args.vlm_frame_count or 12,ball_model=args.vlm_ball_model,ffmpeg=args.ffmpeg,ffprobe=args.ffprobe,progress=progress.update)
                 finally:
                     progress.close()
                 print(f"VLM Model Comparison: {comparison['status']} — {comparison['report']}")

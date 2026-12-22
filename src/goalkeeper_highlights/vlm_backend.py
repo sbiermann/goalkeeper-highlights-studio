@@ -8,6 +8,7 @@ from typing import Any, Protocol
 
 import numpy as np
 import torch
+from PIL import Image, ImageOps
 
 from .qwen_review import GenerationLoopStopper, generated_loop, budgeted_images
 
@@ -32,6 +33,27 @@ PROFILES = {
     )
 }
 DEFAULT_MODELS = tuple(PROFILES)
+
+
+class GatedModelAccessError(RuntimeError):
+    pass
+
+
+def gated_access_hint(profile: ModelProfile, error: Exception) -> dict[str, str] | None:
+    if not profile.experimental:
+        return None
+    if isinstance(error, GatedModelAccessError) or "gated repo" in str(error).lower() or "401 client error" in str(error).lower():
+        return {"model_page": f"https://huggingface.co/{profile.checkpoint}",
+                "login_command": "hf auth login",
+                "instruction": "Request access on the model page and authenticate locally; never put tokens in CLI arguments or reports."}
+    return None
+
+
+def internvl_video_frames(images: list[Any], side: int) -> list[Any]:
+    """Fixed square model-native video grid; letterbox instead of distorting."""
+    if side<=0 or side%28:
+        raise ValueError(f"InternVL video size {side} is not compatible with patch14/pixel-shuffle2")
+    return [ImageOps.pad(image,(side,side),method=Image.Resampling.LANCZOS,color=(0,0,0)) for image in images]
 
 
 class VisualBackend(Protocol):
@@ -74,9 +96,15 @@ class TransformersBackend:
             raise RuntimeError("Visual-model comparison profiles require CUDA")
         if not torch.cuda.is_bf16_supported():
             raise RuntimeError("Selected profiles require CUDA BF16 support")
-        self.processor = AutoProcessor.from_pretrained(profile.checkpoint,trust_remote_code=False)
+        auth={}
+        if profile.experimental:
+            from huggingface_hub import get_token
+            if not get_token():
+                raise GatedModelAccessError("Cosmos requires approved Hugging Face model access and local login")
+            auth["token"]=True
+        self.processor = AutoProcessor.from_pretrained(profile.checkpoint,trust_remote_code=False,**auth)
         kwargs = dict(device_map={"":0},dtype=torch.bfloat16,attn_implementation="sdpa",
-                      low_cpu_mem_usage=True,trust_remote_code=False)
+                      low_cpu_mem_usage=True,trust_remote_code=False,**auth)
         # Match the existing Windows setup: no optional downloaded kernels.
         import transformers
         if int(transformers.__version__.split(".")[0])>=5:
@@ -114,6 +142,15 @@ class TransformersBackend:
             tokenize=False,add_generation_prompt=True,**template_kwargs)
         kwargs={"text":[text],"return_tensors":"pt"}
         prepared=images
+        if self.profile.family=="internvl" and mode=="video":
+            vision=getattr(getattr(getattr(self,"model",None),"config",None),"vision_config",None)
+            size=getattr(vision,"image_size",448)
+            if isinstance(size,(tuple,list)):
+                if len(size)!=2 or size[0]!=size[1]:
+                    raise ValueError(f"InternVL checkpoint vision grid must be square: {size}")
+                size=size[0]
+            side=int(size)
+            prepared=internvl_video_frames(images,side)
         if self.profile.family!="internvl":
             image_processor=self.processor.image_processor
             # Explicitly size the same pixels for both modes. Video processors
@@ -130,8 +167,9 @@ class TransformersBackend:
                                    duration=len(prepared)/fps,frames_indices=list(range(len(prepared))),
                                    width=prepared[0].width,height=prepared[0].height)
             kwargs["videos_kwargs"]={"do_sample_frames":False,"video_metadata":[metadata]}
-            if self.profile.family!="internvl":
-                kwargs["videos_kwargs"]["do_resize"]=False
+            # InternVL requires a square, patch-aligned grid for pixel shuffle.
+            # The images were letterboxed above; do not resize again.
+            kwargs["videos_kwargs"]["do_resize"]=False
         inputs=self.processor(**kwargs)
         record=processor_record(inputs)
         record["prepared_sha256"]=input_digest(prepared)
@@ -154,7 +192,11 @@ class TransformersBackend:
             elif "pixel_values_videos" in record:
                 record["temporal_frame_count_verified"]=False
             elif self.profile.family=="internvl" and "pixel_values" in record:
-                represented=record["pixel_values"]["shape"][0]
+                shape=record["pixel_values"]["shape"]
+                represented=shape[0]
+                if shape[-2:]!=[prepared[0].height,prepared[0].width]:
+                    raise ValueError(f"InternVL video tensor does not preserve the square grid: {shape}")
+                record["internvl_video_square"]=prepared[0].width
                 if represented!=len(images):
                     raise ValueError(f"InternVL represented {represented} video frames, expected {len(images)}")
                 record["represented_frames"]=represented
