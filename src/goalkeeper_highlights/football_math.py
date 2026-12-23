@@ -9,6 +9,7 @@ from itertools import groupby
 
 import numpy as np
 
+from .football_sequences import bridge, decisions, phases
 from .math_path import stabilize
 from .pitch import Pitch, Point
 from .qwen_ball_evidence import BallObservation, build_tracks
@@ -35,25 +36,27 @@ def filter_balls(values: list[BallObservation], pitch: Pitch, shifts: dict) -> t
         cells[cell(x)].add(int(x.timestamp))
     rejected = {}
     for track in build_tracks(items):
-        first, last = track[0], track[-1]
-        span = last.timestamp - first.timestamp
         # A torso-locked detection follows a moving field player with almost
         # constant relative position. A genuine incoming/outgoing track survives.
-        offsets = []
+        # Check short runs within a mixed track, including stationary shirt logos.
+        run = []
         for x in track:
             box, gap = x.closest_field_player
-            if box is None or gap > 0.04:
-                break
+            if box is None or gap > 0.04 or box[3] <= box[1] or x.actor == "keeper":
+                run.clear()
+                continue
             a, b, c, d = box
-            offsets.append(((x.center[0] - (a + c) / 2) / (d - b), (x.center[1] - b) / (d - b)))
-        if (
-            len(offsets) == len(track) >= 4
-            and span >= 0.24
-            and max(abs(p[1] - 0.35) for p in offsets) < 0.38
-            and max(math.dist(p, offsets[0]) for p in offsets) < 0.13
-            and math.dist(first.center, last.center) > first.diameter
-        ):
-            for x in track:
+            rel = ((x.center[0] - (a + c) / 2) / (d - b), (x.center[1] - b) / (d - b))
+            if not 0 <= rel[1] < 0.72:
+                run.clear()
+                continue
+            if run and (x.timestamp - run[-1][0].timestamp > 0.16 or math.dist(rel, run[0][1]) > 0.10):
+                run.clear()
+            run.append((x, rel))
+            if len(run) >= 4 and x.timestamp - run[0][0].timestamp >= 0.28:
+                if rejected.get(id(run[-2][0])) != "person_locked":
+                    for locked, _ in run:
+                        rejected[id(locked)] = "person_locked"
                 rejected[id(x)] = "person_locked"
         for i, x in enumerate(track):
             bins = cells[cell(x)]
@@ -123,7 +126,7 @@ def event(cat: str, kind: str, start: float, end: float, **evidence) -> dict:
     }
 
 
-def trajectories(motion: dict, pitch: Pitch, lookup: dict) -> list[dict]:
+def trajectories(motion: dict, pitch: Pitch, lookup: dict, checks=None) -> list[dict]:
     events = []
     w = pitch.width
     ambiguous = set(motion["ambiguous_times"])
@@ -134,7 +137,7 @@ def trajectories(motion: dict, pitch: Pitch, lookup: dict) -> list[dict]:
             if t in ambiguous or row["phase"] == "unverified":
                 chain.clear()
                 continue
-            if chain and t - chain[-1][0] > 0.16:
+            if chain and t - chain[-1][0] > 0.16 and not row.get("bridged"):
                 chain.clear()
             x, y = row["center"]
             dx, dy = row["camera_shift"]
@@ -147,6 +150,8 @@ def trajectories(motion: dict, pitch: Pitch, lookup: dict) -> list[dict]:
             speed = math.dist(q, p) / max(0.001, t - a) / w
             if speed < 0.20 or t - a < 0.1:
                 continue
+            if checks is not None:
+                checks["fast_windows"] += 1
             # Growing apparent diameter provides a second approach cue for
             # rising shots. Never promote a projected goal to a confirmed score.
             diameters = motion.get("diameters", {})
@@ -181,12 +186,7 @@ def trajectories(motion: dict, pitch: Pitch, lookup: dict) -> list[dict]:
                 events.append(event("B", "cross_into_box", a, t, speed_widths_s=speed))
             # Increasing image y alone is insufficient. Require a fast approach
             # from the field into the near goal corridor.
-            if (
-                p[1] - q[1] > 0.075 * w
-                and speed > 0.34
-                and pitch.depth(p) < 0.52
-                and pitch.depth(q) > 0.05
-            ):
+            if p[1] - q[1] > 0.075 * w and speed > 0.34 and pitch.depth(p) < 0.52 and pitch.depth(q) > 0.05:
                 left, right = pitch.posts
                 if left - 0.16 * w <= p[0] <= right + 0.16 * w:
                     kind = "shot_toward_goal" if left <= p[0] <= right else "shot_wide_candidate"
@@ -217,9 +217,7 @@ def trajectories(motion: dict, pitch: Pitch, lookup: dict) -> list[dict]:
                     pressure = any(math.dist(p, f.keeper) < 1.25 * f.height for p in f.others)
                     advanced = pitch.depth(f.keeper) - pitch.depth(first.keeper) > 0.12
                     if pressure and advanced:
-                        events.append(
-                            event("B", "interception_candidate", action["start"], action["end"])
-                        )
+                        events.append(event("B", "interception_candidate", action["start"], action["end"]))
                     elif not pressure and not advanced:
                         events.append(
                             event(
@@ -323,7 +321,7 @@ def build_up(motion: dict, lookup: dict, pitch: Pitch) -> list[dict]:
     return events
 
 
-def restarts(balls: list[BallObservation], lookup: dict, pitch: Pitch) -> list[dict]:
+def restarts(balls: list[BallObservation], lookup: dict, pitch: Pitch, checks=None) -> list[dict]:
     """Search before static suppression: stationary ball + formation + observed restart."""
     events = []
     w = pitch.width
@@ -337,14 +335,12 @@ def restarts(balls: list[BallObservation], lookup: dict, pitch: Pitch) -> list[d
             f = lookup.get(anchor.timestamp)
             p = anchor.center
             if f and track[i - 1].timestamp - anchor.timestamp >= 0.6 and f.others:
+                if checks is not None:
+                    checks["rest_then_motion_with_players"] += 1
                 inside = [q for q in f.others if pitch.inside(pitch.area, q)]
                 taker = min(math.dist(q, p) for q in f.others) < 0.085 * w
                 kind = None
-                if (
-                    taker
-                    and any(math.dist(p, c) < 0.055 * w for c in pitch.corners)
-                    and len(inside) >= 3
-                ):
+                if taker and any(math.dist(p, c) < 0.055 * w for c in pitch.corners) and len(inside) >= 3:
                     kind = "opponent_corner_candidate"
                 elif (
                     taker
@@ -358,6 +354,8 @@ def restarts(balls: list[BallObservation], lookup: dict, pitch: Pitch) -> list[d
                     wall = any(sum(math.dist(q, r) < 0.115 * w for r in inside) >= 3 for q in inside)
                     if wall:
                         kind = "dangerous_free_kick_candidate"
+                if checks is not None and kind:
+                    checks["restart_formations"] += 1
                 for y in track[i:]:
                     if y.timestamp - x.timestamp > 0.7:
                         break
@@ -386,18 +384,21 @@ def detect(values, originals, shifts, baseline, rules, samples, pitch):
         r["time"]: sizes.get((r["time"], round(r["center"][0], 3), round(r["center"][1], 3)))
         for r in motion["path"]
     }
+    joined, links = bridge(motion, pitch.width)
+    sequences, stats = phases(joined["path"], lookup, pitch, event)
+    checks = Counter()
     findings = (
-        trajectories(dict(motion, diameters=diameters), pitch, lookup)
+        sequences
+        + trajectories(dict(joined, diameters=diameters), pitch, lookup, checks)
         + keeper_runs(samples, pitch)
         + build_up(motion, lookup, pitch)
     )
     # A resting ball can be an actual restart. Do not mask it as background.
-    findings += restarts(values, lookup, pitch)
+    findings += restarts(values, lookup, pitch, checks)
+    stats.update(checks)
     # Report contiguous evidence once per event type, not once per frame.
     merged = []
-    for _, items in groupby(
-        sorted(findings, key=lambda e: (e["kind"], e["start"])), lambda e: e["kind"]
-    ):
+    for _, items in groupby(sorted(findings, key=lambda e: (e["kind"], e["start"])), lambda e: e["kind"]):
         current = None
         for e in items:
             if current and e["start"] <= current["end"] + 0.16:
@@ -408,6 +409,9 @@ def detect(values, originals, shifts, baseline, rules, samples, pitch):
     return {
         "motion": motion,
         "filter": audit,
+        "bridges": links,
+        "phase_counts": stats,
+        "decisions": decisions(merged, stats, pitch.corners),
         "events": sorted(merged, key=lambda e: e["start"]),
         "frames": len(samples),
         "keeper_frames": sum(f.keeper is not None for f in samples),
@@ -421,9 +425,7 @@ def plan(events: list[dict], snapshot: list[dict], lo: float, hi: float) -> list
     for e in sorted(events, key=lambda x: x["start"]):
         if not lo <= e["start"] <= e["end"] <= hi:
             raise ValueError("Football event outside source")
-        if groups and e["start"] <= groups[-1]["end"] + (
-            0.95 if "D" in groups[-1]["categories"] else 0.4
-        ):
+        if groups and e["start"] <= groups[-1]["end"] + (0.95 if "D" in groups[-1]["categories"] else 0.4):
             g = groups[-1]
             g["end"] = max(g["end"], e["end"])
             if e["category"] not in g["categories"]:

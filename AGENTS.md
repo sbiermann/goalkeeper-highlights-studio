@@ -526,3 +526,9 @@ never enter saved profiles without a valid click.
 
 Keep the calibration instructions outside the video. Normalize clicks against
 the displayed video alone and ignore the instruction panel.
+
+## 0.16.49 – Temporal evidence
+
+Keep measured observations separate from inferred links. Never infer keeper
+contact inside gaps or from a clearance. Explain A/B/C/D proposals and missing
+evidence separately for cached and enhanced windows. Do not tune by scene ID.

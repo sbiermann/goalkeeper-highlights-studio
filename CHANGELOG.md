@@ -836,3 +836,10 @@ Use `analyze VIDEO --output EXISTING --reclassify-only --football-review --qwen-
 
 - Fit the image to the Windows work area and move prompts, errors and shortcuts
   onto a dark panel below the video. Preserve normalized calibration coordinates.
+
+## 0.16.49 – Temporal football review
+
+- Connect short direction-consistent fragments and detect reception, control
+  and release. Separate lateral delivery, possible clearance and later catch.
+- Reject partial torso locks in mixed tracks. Add per-category diagnostics
+  for cached and enhanced windows without changing Qwen or production export.

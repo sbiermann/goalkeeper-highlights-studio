@@ -338,3 +338,9 @@ Use `analyze VIDEO --output EXISTING --reclassify-only --football-review --qwen-
 ## 0.16.48 – Calibration display
 
 - [x] Fit calibration to available desktop space with separate instructions.
+
+## 0.16.49 – Temporal football review
+
+- [x] Review short gaps, build-up phases, independent clearance and keeper
+  events, relative player motion and category decisions from existing data.
+- [ ] Validate newly proposed actions across unseen matches and camera angles.

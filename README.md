@@ -618,3 +618,31 @@ Zonen, zeitliche Kategorien und Filtergründe. Beide Optionen benötigen
 Die Geometrie ist eine Bildnäherung. Kamerabewegungen, unsichtbare Linien
 und fehlende Ballspuren begrenzen die Aussagekraft. Die Position eines
 ruhenden Balls oder einer Person allein reicht für keine Standardentscheidung.
+
+### Bewegungsabläufe mit gespeicherter Kalibrierung prüfen (0.16.49)
+
+Für einen Vergleich mit der ergänzenden Ballsuche denselben Analyseordner,
+dieselben Quelldateien und dieselben Szenennummern wie beim letzten Lauf wählen.
+
+```powershell
+goalkeeper-highlights math-review $out --source $src --four-categories --indices 1 16 29 --diagnostic-video --review-clips
+```
+
+Der Lauf nutzt vorhandene Messungen aus `debug/math_ball_cache` bei passendem
+Cache-Schlüssel. Fehlende Messungen werden für die ausgewählten Fenster ergänzt.
+Ohne Quelle reicht `goalkeeper-highlights math-review $out --four-categories`
+für die gespeicherten Standardspuren. Dabei können kurze Kontakte fehlen.
+
+In `report.json` stehen unter `scenes[].football_cached` und bei ergänzender
+Suche unter `scenes[].football_native` jeweils die folgenden Angaben.
+
+- `decisions` enthält je Kategorie Vorschläge und bei fehlendem Vorschlag die
+  Gründe. `phase_order_or_timing` bedeutet, dass die zeitliche Folge nicht passt.
+- `bridges` enthält die Zeitpaare plausibel verbundener Spuren bis 0,45 Sekunden.
+  In Lücken werden keine Ballpositionen oder Kontakte ergänzt.
+- `phase_counts` zählt Indizien und Messfenster, keine eindeutigen Spielaktionen.
+- `events` trennt Annahme mit Abgabe, Hereingabe, mögliche Klärung und Fangen.
+  Spielerrollen und Ballkontakte bleiben visuell zu prüfen.
+
+Die Gesamtübersicht kombiniert den quellweiten Scan und die ergänzenden
+Suchfenster. `cached_decisions` je Quelle bezieht sich allein auf den Scan.

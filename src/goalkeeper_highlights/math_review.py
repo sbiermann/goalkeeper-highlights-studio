@@ -427,6 +427,10 @@ def math_review(output: Path, *, indices: list[int] | None = None,
                                   "action_start":candidate.action_start,"action_end":candidate.action_end},
                      "math":evaluate(observations,times,start,end,rules)}
             scene["global_cached"] = global_motion(observations,observations,{},scene["math"],rules)
+            if four_categories:
+                cached = football.detect(observations, observations, {}, scene["math"], rules,
+                                         football.frames(store,start,end), pitches[item.path])
+                scene["football_cached"] = {k:v for k,v in cached.items() if k != "motion"}
             if visual:
                 scene["qwen"] = _qwen_comparison(visual,index,start,end,item.path)
             if detector is not None:
@@ -502,6 +506,7 @@ def math_review(output: Path, *, indices: list[int] | None = None,
                     if scene["source"]==item.path and "football_native" in scene:
                         events.extend(dict(e,origin="native") for e in scene["football_native"]["events"])
                 proposals = football.plan(events,snapshot,lo,hi)
+                scan["cached_decisions"] = scan.pop("decisions")
                 scan["events"] = sorted(events,key=lambda e:e["start"])
                 sources.append(dict(source=item.path,start=lo,end=hi,**scan,proposals=proposals))
                 if review_clips:
