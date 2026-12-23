@@ -521,3 +521,8 @@ original tracking coordinates when changing calibration.
 
 Keep accepted contours visible when a mark is rejected. Preview points must
 never enter saved profiles without a valid click.
+
+## 0.16.48 – Calibration display
+
+Keep the calibration instructions outside the video. Normalize clicks against
+the displayed video alone and ignore the instruction panel.

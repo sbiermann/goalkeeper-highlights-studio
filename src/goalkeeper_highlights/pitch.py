@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -216,13 +217,68 @@ class Pitch:
             cv2.circle(frame, tuple(map(round, p)), round(0.035 * self.width), (0, 210, 255), 2)
 
 
+def work_area():
+    """Primary Windows desktop excluding the taskbar, in window coordinates."""
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes.wintypes import RECT
+
+        rect = RECT()
+        if ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(rect), 0):
+            return rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top
+    return 0, 0, 1366, 768
+
+
+def calibration_layout(width, height, area):
+    _, _, sw, sh = area
+    row = max(26, min(44, round(sh / 30)))
+    # Reserve window borders and caption as well as a fixed three-line footer.
+    scale = min((sw - 32) / width, (sh - 64 - 3 * row) / height)
+    return max(1, round(width * scale)), max(1, round(height * scale)), row
+
+
+def calibration_panel(view, row, name, n, hint, error, can_copy):
+    h, w = view.shape[:2]
+    canvas = cv2.copyMakeBorder(view, 0, 3 * row, 0, 0, cv2.BORDER_CONSTANT, value=(32, 25, 19))
+    font = cv2.FONT_HERSHEY_SIMPLEX
+
+    def label(text, line, color, size, weight=1):
+        scale = row * size / 34
+        length = cv2.getTextSize(text, font, scale, weight)[0][0]
+        scale *= min(1, (w - 32) / max(1, length))
+        (length, height), _ = cv2.getTextSize(text, font, scale, weight)
+        y = h + row * line + (row + height) // 2
+        cv2.putText(canvas, text, (16, y), font, scale, color, weight, cv2.LINE_AA)
+        return length
+
+    prompt = STEPS[n] if n < len(STEPS) else "Enter: Kalibrierung speichern"
+    length = label(f"{min(n + 1, len(STEPS))}/{len(STEPS)}    {prompt}", 0, (255, 255, 255), 0.88, 2)
+    scale = row * 0.62 / 34
+    (tw, th), _ = cv2.getTextSize(name, font, scale, 1)
+    if length + tw + 64 <= w:
+        cv2.putText(
+            canvas, name, (w - tw - 16, h + (row + th) // 2), font, scale, (210, 204, 194), 1, cv2.LINE_AA
+        )
+    if error:
+        label("Erneut klicken: " + error, 1, (110, 165, 255), 0.72, 2)
+    else:
+        label(hint or "Gelb: Tor     Blau: Strafraum     Gruen: 5-m-Raum", 1, (240, 230, 215), 0.72)
+    keys = "Z: zurueck     R: neu     Esc: abbrechen"
+    if n in OPTIONAL:
+        keys += "     S: ueberspringen"
+    if can_copy:
+        keys += "     K: Kamera kopieren"
+    label(keys, 2, (220, 210, 195), 0.68)
+    return canvas
+
+
 def mark(frame: np.ndarray, name: str, previous: dict | None) -> dict:
     title = "Spielfeld kalibrieren"
     points = []
     h, w = frame.shape[:2]
-    scale = min(1280 / w, 720 / h, 1.0)
-    base = cv2.resize(frame, None, fx=scale, fy=scale)
-    h, w = base.shape[:2]
+    area = work_area()
+    w, h, row = calibration_layout(w, h, area)
+    base = cv2.resize(frame, (w, h))
 
     cursor = None
     error = ""
@@ -266,6 +322,7 @@ def mark(frame: np.ndarray, name: str, previous: dict | None) -> dict:
 
     cv2.namedWindow(title, cv2.WINDOW_AUTOSIZE)
     cv2.setMouseCallback(title, click)
+    position_window = sys.platform == "win32"
     try:
         while True:
             view = base.copy()
@@ -292,40 +349,17 @@ def mark(frame: np.ndarray, name: str, previous: dict | None) -> dict:
                 if p is not None:
                     color = COLORS[0 if i < 6 else 1 if i < 11 else 2] if i < 16 else (255, 255, 255)
                     cv2.circle(view, (round(w * p[0]), round(h * p[1])), 4, color, -1)
-            prompt = STEPS[len(points)] if len(points) < len(STEPS) else "Enter: speichern"
             hint = ""
             if 11 <= n <= 13:
-                hint = "Gruen: Vorderlinie des 5-m-Raums zwischen Torlinie und Elfmeterpunkt, vor dem Tor auf dem Feld"
+                hint = "Gruen: Vorderlinie zwischen Torlinie und Elfmeterpunkt"
             if 6 <= n <= 8:
-                hint = "Blau: Vorderlinie des 16-m-Raums hinter dem Elfmeterpunkt in Richtung Mittelfeld"
-            for j, line in enumerate(
-                [
-                    f"{name} | {prompt}",
-                    "Z: zurueck   R: neu   Esc: abbrechen"
-                    + ("   K: vorherige Kamera kopieren" if previous else ""),
-                    hint,
-                    ("Punkt abgelehnt: " + error + " | Erneut klicken oder Z") if error else "",
-                ]
-            ):
-                cv2.putText(
-                    view,
-                    line,
-                    (10, 25 + 23 * j),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    0.58,
-                    (0, 0, 0),
-                    4,
-                )
-                cv2.putText(
-                    view,
-                    line,
-                    (10, 25 + 23 * j),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    0.58,
-                    (255, 255, 255),
-                    1,
-                )
-            cv2.imshow(title, view)
+                hint = "Blau: Vorderlinie hinter dem Elfmeterpunkt in Richtung Mittelfeld"
+            canvas = calibration_panel(view, row, name, n, hint, error, bool(previous))
+            cv2.imshow(title, canvas)
+            if position_window:
+                left, top, sw, sh = area
+                cv2.moveWindow(title, left + (sw - w) // 2 - 8, top + (sh - canvas.shape[0] - 48) // 2)
+                position_window = False
             key = cv2.waitKey(35) & 255
             if key == 27 or cv2.getWindowProperty(title, cv2.WND_PROP_VISIBLE) < 1:
                 raise ValueError("Calibration cancelled")

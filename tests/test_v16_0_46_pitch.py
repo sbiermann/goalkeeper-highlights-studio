@@ -92,8 +92,9 @@ def test_bad_marks(index, point):
 
 
 def test_second_source_copy_and_skip(monkeypatch):
+    monkeypatch.setattr("goalkeeper_highlights.pitch.work_area", lambda: (0, 0, 1032, 768))
     frame = np.zeros((600, 1000, 3), np.uint8)
-    for name in ("namedWindow", "setMouseCallback", "imshow", "destroyAllWindows"):
+    for name in ("namedWindow", "moveWindow", "setMouseCallback", "imshow", "destroyAllWindows"):
         monkeypatch.setattr(cv2, name, lambda *a: None)
     monkeypatch.setattr(cv2, "getWindowProperty", lambda *a: 1)
     keys = iter([ord("k"), ord("z"), ord("s"), 13])
@@ -102,8 +103,9 @@ def test_second_source_copy_and_skip(monkeypatch):
 
 
 def test_wrong_six_yard_line_keeps_overlays_and_allows_retry(monkeypatch):
+    monkeypatch.setattr("goalkeeper_highlights.pitch.work_area", lambda: (0, 0, 1032, 768))
     frame = np.zeros((600, 1000, 3), np.uint8)
-    for name in ("namedWindow", "destroyAllWindows"):
+    for name in ("namedWindow", "moveWindow", "destroyAllWindows"):
         monkeypatch.setattr(cv2, name, lambda *a: None)
     monkeypatch.setattr(cv2, "getWindowProperty", lambda *a: 1)
     ui = {}
@@ -121,6 +123,7 @@ def test_wrong_six_yard_line_keeps_overlays_and_allows_retry(monkeypatch):
         )
 
     def actions():
+        ui["click"](cv2.EVENT_LBUTTONDOWN, 500, 615, 0, None)  # Footer is outside the pitch.
         for point in points[:11]:
             if point is None:
                 yield ord("s")

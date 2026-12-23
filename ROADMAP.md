@@ -334,3 +334,7 @@ Use `analyze VIDEO --output EXISTING --reclassify-only --football-review --qwen-
 ## 0.16.47 – Calibration feedback
 
 - [x] Preview unfinished lines, preserve valid overlays and retry invalid clicks.
+
+## 0.16.48 – Calibration display
+
+- [x] Fit calibration to available desktop space with separate instructions.

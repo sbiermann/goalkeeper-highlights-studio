@@ -554,6 +554,10 @@ Kandidatenfenster werden verglichen. Es wird kein Qwen-Modell geladen.
 ### Kamera einrichten
 
 `--calibrate` startet die vier Kategorien und zeigt das erste Bild je Datei.
+Unter Windows passt sich das Fenster der Arbeitsfläche des Hauptmonitors an.
+Die Leiste unter dem Video zeigt den aktuellen Schritt, Hinweise und Tasten.
+Klicks auf die Leiste setzen keine Punkte.
+
 Für eine feste Weitwinkelkamera hinter dem Tor gilt folgende Reihenfolge.
 Links und rechts beziehen sich auf das Bild.
 

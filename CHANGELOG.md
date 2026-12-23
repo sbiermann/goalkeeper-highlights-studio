@@ -831,3 +831,8 @@ Use `analyze VIDEO --output EXISTING --reclassify-only --football-review --qwen-
 
 - Keep accepted areas visible during corrections. Show live line previews,
   distinguish the 5.5 m and 16.5 m lines and reject misplaced marks immediately.
+
+## 0.16.48 – Calibration display
+
+- Fit the image to the Windows work area and move prompts, errors and shortcuts
+  onto a dark panel below the video. Preserve normalized calibration coordinates.
