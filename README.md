@@ -554,16 +554,27 @@ Kandidatenfenster werden verglichen. Es wird kein Qwen-Modell geladen.
 ### Kamera einrichten
 
 `--calibrate` startet die vier Kategorien und zeigt das erste Bild je Datei.
-Markiere zuerst das Tor, dann den Strafraum und zuletzt den Torraum.
-Für jede Fläche im Bild unten links → unten rechts → oben rechts → oben links
-anklicken. Beim Tor unten an den Pfosten beginnen. Bei den Bodenflächen
-liegen die unteren Punkte auf der Torlinie. Bei abgeschnittenen Grenzen ist
-nur eine Annäherung an die sichtbare Fläche möglich. Anschließend den
-Elfmeterpunkt und die beiden Eckbereiche markieren. Nicht sichtbare Ecken
-jeweils mit S überspringen. Dafür ist dann keine direkte Eckenerkennung möglich.
-Z nimmt einen Punkt zurück, R beginnt neu, K übernimmt die vorige Kamera,
-Enter bestätigt, Esc bricht ab. Die Punkte gelten für eine feste Kamera
-je Datei. Bei Änderungen erneut kalibrieren.
+Für eine feste Weitwinkelkamera hinter dem Tor gilt folgende Reihenfolge.
+Links und rechts beziehen sich auf das Bild.
+
+1. **Tor (gelb)** – linken Pfostenfuß, Mitte der weißen Torlinie am Boden und
+   rechten Pfostenfuß anklicken. Danach die Latte links, mittig und rechts
+   markieren. Die Mittelpunkte auf den tatsächlich gebogenen Linien wählen.
+2. **Strafraum (blau)** – die vom Tor entfernte Vorderlinie links, mittig und
+   rechts markieren. Dann je einen Punkt auf der linken und rechten Seitenlinie
+   in Richtung Kamera wählen. Unsichtbare Seiten einzeln mit S überspringen.
+3. **Torraum (grün)** – dieselben Schritte für den Fünfmeterraum wiederholen.
+4. Elfmeterpunkt und beide Eckbereiche markieren. Unsichtbare Eckbereiche
+   mit S überspringen. Dort entfällt die direkte Eckenerkennung.
+
+Z nimmt einen Punkt zurück, R beginnt neu, Enter bestätigt, Esc bricht ab.
+Bei unveränderter Kameraposition und identischem Bildausschnitt übernimmt K
+die Punkte der vorigen Datei. Vor dem Bestätigen die Vorschau prüfen.
+
+Vorschau und Auswertung verwenden dieselben Kurven. Die Tiefenschätzung
+berücksichtigt den lokalen Verlauf der Bodenlinien. Ausgelassene Seiten
+werden zum Bildrand hin angenähert. Das Videobild bleibt unverändert.
+Alte Vierpunktprofile bleiben lesbar. Für die Kurven einmal neu kalibrieren.
 
 Die Kalibrierung liegt in `pitch_calibration.json` im Analyseordner.
 Für spätere Durchläufe `--calibrate` durch `--four-categories` ersetzen.

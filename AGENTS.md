@@ -510,3 +510,9 @@ The optional review scans the entire source cache even with zero initial
 candidates. Treat all geometric subtypes as hypotheses. Check resting balls
 before background suppression. Preserve existing exports and place proposed
 clips in the run-specific review folder.
+
+## 0.16.46 – Wide-angle calibration
+
+Use the same measured curves for A/B/C/D review and diagnostics. Keep legacy
+profiles readable and treat inferred side boundaries as approximate. Preserve
+original tracking coordinates when changing calibration.

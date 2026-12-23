@@ -7,7 +7,6 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
 from itertools import groupby
 
-import cv2
 import numpy as np
 
 from .math_path import stabilize
@@ -188,7 +187,7 @@ def trajectories(motion: dict, pitch: Pitch, lookup: dict) -> list[dict]:
                 and pitch.depth(p) < 0.52
                 and pitch.depth(q) > 0.05
             ):
-                left, right = pitch.goal[0, 0], pitch.goal[1, 0]
+                left, right = pitch.posts
                 if left - 0.16 * w <= p[0] <= right + 0.16 * w:
                     kind = "shot_toward_goal" if left <= p[0] <= right else "shot_wide_candidate"
                     if pitch.depth(p) <= 0 and left <= p[0] <= right:
@@ -201,11 +200,7 @@ def trajectories(motion: dict, pitch: Pitch, lookup: dict) -> list[dict]:
             if (
                 np.dot(u, v) < 0
                 and min(np.linalg.norm(u), np.linalg.norm(v)) > 0.03 * w
-                and min(
-                    abs(cv2.pointPolygonTest(np.float32([pitch.goal[i], pitch.goal[j]]), mid, True))
-                    for i, j in [(0, 3), (3, 2), (2, 1)]
-                )
-                < 0.02 * w
+                and pitch.woodwork_distance(mid) < 0.02 * w
             ):
                 events.append(event("A", "possible_woodwork", a, t, requires_visual_confirmation=True))
     for action in motion["actions"]:

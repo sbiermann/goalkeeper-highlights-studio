@@ -820,3 +820,9 @@ Use `analyze VIDEO --output EXISTING --reclassify-only --football-review --qwen-
 - Add multi-label action proposals, category-specific context, heuristic
   preservation, optional FFmpeg review clips, diagnostic overlays and
   comparisons across the entire original snapshot. Production export unchanged.
+
+## 0.16.46 – Wide-angle calibration
+
+- Fit curved goal and field boundaries from visible line samples. Share
+  geometry between the tinted preview, diagnostics, depth and woodwork checks.
+- Allow skipped side markers and retain support for 0.16.45 profiles.

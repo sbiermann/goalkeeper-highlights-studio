@@ -325,3 +325,8 @@ Use `analyze VIDEO --output EXISTING --reclassify-only --football-review --qwen-
 - [ ] Validate shot outcomes, set pieces, keeper involvement and cut timing
   against manually reviewed matches before changing production defaults.
 - [ ] Assess depth ambiguity, player team attribution, and off-screen restarts.
+
+## 0.16.46 – Wide-angle calibration
+
+- [x] Support curved lines and partially visible areas in cached A/B/C/D review.
+- [ ] Verify alignment at the posts, centre and frame edges across camera setups.

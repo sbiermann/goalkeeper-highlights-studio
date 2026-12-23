@@ -10,12 +10,108 @@ import cv2
 import numpy as np
 
 Point = tuple[float, float]
-ORDER = ("unten links", "unten rechts", "oben rechts", "oben links")
-STEPS = [f"{name}: {corner}" for name in ("Tor", "Strafraum", "Torraum") for corner in ORDER] + [
+COLORS = ((0, 230, 255), (255, 115, 25), (55, 215, 65))
+STEPS = [
+    "Tor: linker Pfosten am Boden",
+    "Tor: Mitte der weissen Torlinie am Boden",
+    "Tor: rechter Pfosten am Boden",
+    "Tor: Latte links",
+    "Tor: Lattenmitte",
+    "Tor: Latte rechts",
+    *[
+        f"{name}: {hint}"
+        for name in ("Strafraum", "Torraum")
+        for hint in (
+            "Vorderlinie links",
+            "Vorderlinie Mitte",
+            "Vorderlinie rechts",
+            "linke Seitenlinie Richtung Kamera (S falls unsichtbar)",
+            "rechte Seitenlinie Richtung Kamera (S falls unsichtbar)",
+        )
+    ],
     "Elfmeterpunkt",
-    "Eckbereich links (S zum Ueberspringen)",
-    "Eckbereich rechts (S zum Ueberspringen)",
+    "Eckbereich links (S falls unsichtbar)",
+    "Eckbereich rechts (S falls unsichtbar)",
 ]
+OPTIONAL = {9, 10, 14, 15, 17, 18}
+
+
+def curve(points: list, width: int, height: int) -> np.ndarray:
+    """Piecewise sampled parabola in image space, including each clicked point."""
+    anchors = np.asarray(points, dtype=float) * [width, height]
+    x, y = anchors.T
+    if np.min(np.diff(x)) < width * 0.025:
+        raise ValueError("Linie von links ueber die Mitte nach rechts markieren")
+    if min(np.diff(x)) < 0.15 * (x[2] - x[0]):
+        raise ValueError("Mittleren Punkt naeher an die Linienmitte setzen")
+    xs = np.r_[np.linspace(x[0], x[1], 33), np.linspace(x[1], x[2], 33)[1:]]
+    return np.float32(np.column_stack((xs, np.polyval(np.polyfit(x, y, 2), xs))))
+
+
+def at(line: np.ndarray, x):
+    """Continue the measured curvature only up to the image boundary."""
+    return np.interp(x, line[:, 0], line[:, 1])
+
+
+def field_lines(points: list, w: int, h: int) -> tuple[list, list]:
+    """Build the same sampled contours for clicks, exported overlays and tests."""
+    shapes, lines = [], []
+    if len(points) < 6:
+        return shapes, lines
+    bottom = curve(points[:3], w, h)
+    bar = curve(points[3:6], w, h)
+    if np.any(bottom[:, 1] - bar[:, 1] < h * 0.04):
+        raise ValueError("Latte muss oberhalb der Torlinie liegen")
+    shapes.append(np.vstack([bottom, bar[::-1]]))
+    # Extend the fitted ground line past the posts to both image borders.
+    anchors = np.asarray(points[:3]) * [w, h]
+    xs = np.unique(np.r_[np.linspace(0, w, 129), bottom[:, 0]])
+    ground = np.float32(np.column_stack((xs, np.polyval(np.polyfit(*anchors.T, 2), xs))))
+    lines.extend([ground, bar])
+    for offset in (6, 11):
+        if len(points) < offset + 3:
+            break
+        front = curve(points[offset : offset + 3], w, h)
+        if np.any(at(ground, front[:, 0]) - front[:, 1] < h * 0.005):
+            raise ValueError("Vorderlinie muss oberhalb der Torlinie liegen")
+        if offset == 11 and np.any(front[:, 1] <= at(lines[2], front[:, 0])):
+            raise ValueError("Torraum muss naeher zur Kamera als Strafraum liegen")
+        lines.append(front)
+        sides = []
+        for j, (edge, start) in enumerate(((0, front[0]), (w, front[-1]))):
+            idx = offset + 3 + j
+            anchor = points[idx] if idx < len(points) else None
+            if anchor is None:
+                # The actual near corner is off screen. Clip to the visible
+                # field at the border, without inventing a world coordinate.
+                sides.append(np.array([[edge, start[1]], [edge, at(ground, edge)]]))
+                continue
+            x, y = np.asarray(anchor) * [w, h]
+            if (
+                y <= start[1] + h * 0.005
+                or y > at(ground, x) + 0.02 * h
+                or (x - start[0]) * (edge - start[0]) < 0
+            ):
+                raise ValueError("Seitenpunkt weiter unten und nach aussen setzen oder S")
+            # Intersect the ray with the measured ground curve or image border.
+            ys = np.linspace(start[1], h, 512)
+            xx = np.clip(start[0] + (x - start[0]) * (ys - start[1]) / (y - start[1]), 0, w)
+            hits = np.flatnonzero((ys >= at(ground, xx)) | (xx == edge))
+            k = hits[0] if len(hits) else len(ys) - 1
+            sides.append(np.array([[xx[k], min(ys[k], at(ground, xx[k]))], [xx[k], at(ground, xx[k])]]))
+        left, right = sides
+        base = ground[(ground[:, 0] > left[-1, 0]) & (ground[:, 0] < right[-1, 0])]
+        shapes.append(np.float32(np.vstack([front, right, base[::-1], left[::-1]])))
+    return shapes, lines
+
+
+def paint(frame: np.ndarray, shapes: list) -> None:
+    for poly, color in zip(shapes, COLORS):
+        overlay = frame.copy()
+        cv2.fillPoly(overlay, [np.int32(poly)], color)
+        cv2.addWeighted(overlay, 0.14, frame, 0.86, 0, frame)
+    for poly, color in zip(shapes, COLORS):
+        cv2.polylines(frame, [np.int32(poly)], True, color, 2)
 
 
 @dataclass
@@ -25,10 +121,16 @@ class Pitch:
     small: np.ndarray
     spot: Point
     corners: list[Point]
+    lines: list[np.ndarray] | None = None
 
     @classmethod
-    def load(cls, points: list, width: int, height: int) -> Pitch:
-        if len(points) != 15 or width <= 0 or height <= 0:
+    def load(cls, points: list | dict, width: int, height: int) -> Pitch:
+        wide = isinstance(points, dict)
+        if wide:
+            if points.get("model") != "wide-v1":
+                raise ValueError("Unknown camera geometry")
+            points = points["points"]
+        if len(points) != (len(STEPS) if wide else 15) or width <= 0 or height <= 0:
             raise ValueError("Invalid pitch calibration")
 
         def xy(p):
@@ -37,6 +139,18 @@ class Pitch:
                 raise ValueError("Calibration coordinates must be normalized")
             return x * width, y * height
 
+        if wide:
+            for i, point in enumerate(points):
+                if point is None and i in OPTIONAL:
+                    continue
+                if point is None:
+                    raise ValueError("Fehlender Pflichtpunkt")
+                xy(point)
+            shapes, lines = field_lines(points, width, height)
+            pitch = cls(*shapes, xy(points[16]), [xy(p) for p in points[17:] if p is not None], lines)
+            if not pitch.inside(pitch.area, pitch.spot) or pitch.inside(pitch.small, pitch.spot):
+                raise ValueError("Elfmeterpunkt zwischen Strafraum- und Torraumlinie markieren")
+            return pitch
         shapes = []
         for i in (0, 4, 8):
             poly = np.float32([xy(p) for p in points[i : i + 4]])
@@ -56,7 +170,21 @@ class Pitch:
 
     @property
     def width(self) -> float:
-        return float(self.goal[1, 0] - self.goal[0, 0])
+        left, right = self.posts
+        return float(right - left)
+
+    @property
+    def posts(self) -> tuple[float, float]:
+        return float(self.goal[0, 0]), float(self.goal[64 if self.lines else 1, 0])
+
+    def woodwork_distance(self, point: Point) -> float:
+        # The open polyline excludes the ground line.
+        rail = self.goal[64:] if self.lines else self.goal[1:]
+        rail = np.vstack([rail, self.goal[0]]).astype(float)
+        v = np.diff(rail, axis=0)
+        delta = np.subtract(point, rail[:-1])
+        u = np.clip(np.sum(delta * v, axis=1) / np.maximum(1e-9, np.sum(v * v, axis=1)), 0, 1)
+        return float(np.min(np.linalg.norm(delta - u[:, None] * v, axis=1)))
 
     @staticmethod
     def inside(poly: np.ndarray, p: Point) -> bool:
@@ -64,19 +192,26 @@ class Pitch:
 
     def depth(self, p: Point) -> float:
         # Projected ground depth relative to the penalty area; not a 3D distance.
+        if self.lines:
+            ground, _, front, small = self.lines
+            x, y = p
+            # Locally rectify projected depth using all three measured curves.
+            near, mid, far = (float(at(line, x)) for line in (ground, small, front))
+            if far < mid < near:
+                if y >= mid:
+                    return (near - y) / (near - mid) / 3
+                return 1 / 3 + 2 / 3 * (mid - y) / (mid - far)
+            return (near - y) / max(1.0, near - far)
         front = self.area[:2, 1].mean()
         return float((front - p[1]) / (front - self.area[2:, 1].mean()))
 
     def draw(self, frame: np.ndarray) -> None:
-        for poly, color in zip(
-            (self.goal, self.area, self.small), ((0, 200, 255), (255, 200, 100), (240, 120, 240))
-        ):
-            cv2.polylines(frame, [np.int32(poly)], True, color, 2)
+        paint(frame, [self.goal, self.area, self.small])
         for p in [self.spot, *self.corners]:
             cv2.circle(frame, tuple(map(round, p)), round(0.035 * self.width), (0, 210, 255), 2)
 
 
-def mark(frame: np.ndarray, name: str, previous: list | None) -> list:
+def mark(frame: np.ndarray, name: str, previous: dict | None) -> dict:
     title = "Spielfeld kalibrieren"
     points = []
     h, w = frame.shape[:2]
@@ -94,15 +229,19 @@ def mark(frame: np.ndarray, name: str, previous: list | None) -> list:
         error = ""
         while True:
             view = base.copy()
+            error = ""
+            try:
+                shapes, _ = field_lines(points, w, h)
+                paint(view, shapes)
+                if len(points) == len(STEPS):
+                    Pitch.load({"model": "wide-v1", "points": points}, w, h)
+            except ValueError as exc:
+                error = str(exc)
             for i, p in enumerate(points):
                 if p is not None:
-                    cv2.circle(view, (round(w * p[0]), round(h * p[1])), 4, (0, 255, 255), -1)
-            for i in (0, 4, 8):
-                if len(points) >= i + 4:
-                    cv2.polylines(
-                        view, [np.int32(np.array(points[i : i + 4]) * [w, h])], True, (0, 255, 255), 1
-                    )
-            prompt = STEPS[len(points)] if len(points) < 15 else "Enter: speichern"
+                    color = COLORS[0 if i < 6 else 1 if i < 11 else 2] if i < 16 else (255, 255, 255)
+                    cv2.circle(view, (round(w * p[0]), round(h * p[1])), 4, color, -1)
+            prompt = STEPS[len(points)] if len(points) < len(STEPS) else "Enter: speichern"
             for j, line in enumerate(
                 [
                     f"{name} | {prompt}",
@@ -124,15 +263,13 @@ def mark(frame: np.ndarray, name: str, previous: list | None) -> list:
             if key == ord("r"):
                 points.clear()
             if key == ord("k") and previous:
-                points[:] = previous
-            if key == ord("s") and 13 <= len(points) < 15:
+                points[:] = previous["points"]
+            if key == ord("s") and len(points) in OPTIONAL:
                 points.append(None)
-            if key in (10, 13) and len(points) == 15:
-                try:
-                    Pitch.load(points, w, h)
-                    return points
-                except ValueError as exc:
-                    error = str(exc)
+            if key in (10, 13) and len(points) == len(STEPS) and not error:
+                profile = {"model": "wide-v1", "points": points}
+                Pitch.load(profile, w, h)
+                return profile
     finally:
         cv2.destroyAllWindows()
 
