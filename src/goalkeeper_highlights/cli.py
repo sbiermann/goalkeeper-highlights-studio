@@ -73,6 +73,14 @@ def parser() -> argparse.ArgumentParser:
         help="Rebuild only goalkeeper_highlights.mp4 from existing clips; skip detection, classification and clip extraction",
     )
 
+    math_review = sub.add_parser("math-review", help="Compare mathematical ball/action evidence with cached heuristic and Qwen results")
+    math_review.add_argument("video", type=Path, metavar="ANALYSIS_DIR")
+    math_review.add_argument("--indices", nargs="+", type=int, help="1-based snapshot candidates; defaults to Qwen report selection or all candidates")
+    math_review.add_argument("--qwen-report", type=Path, help="Existing football-review report.json; no model inference")
+    math_review.add_argument("--full-timeline", action="store_true", help="Also search the entire cached timeline independently of existing candidates")
+    math_review.add_argument("--source", type=Path, help="Optional original source for native tiled ball redetection; no retracking")
+    math_review.add_argument("--ball-model", help="Local ball detector checkpoint for --source (default: yolo11s.pt)")
+
     debug = sub.add_parser("debug-export", help="Package existing diagnostics without analysis")
     debug.add_argument("video", type=Path)
     debug.add_argument("--output", type=Path, help="Existing analysis output directory")
@@ -96,7 +104,7 @@ def parser() -> argparse.ArgumentParser:
 
 
 def _legacy_args(argv: list[str]) -> list[str]:
-    if argv and argv[0] not in {"analyze", "benchmark", "debug-export", "-h", "--help"}:
+    if argv and argv[0] not in {"analyze", "benchmark", "debug-export", "math-review", "-h", "--help"}:
         return ["analyze", *argv]
     return argv
 
@@ -305,6 +313,34 @@ def main() -> int:
         parser().print_help()
         return 2
     video = args.video.expanduser().resolve()
+    if args.command == "math-review":
+        from .math_review import math_review
+        progress = TerminalProgress()
+        try:
+            if args.ball_model and not args.source:
+                raise ValueError("--ball-model requires --source")
+            report = math_review(video, indices=args.indices, qwen_report=args.qwen_report,
+                                 source=args.source, ball_model=args.ball_model or "yolo11s.pt", full_timeline=args.full_timeline,
+                                 progress=progress.update)
+        except Exception as exc:
+            print(f"\nFEHLER: {exc}", file=sys.stderr)
+            return 1
+        finally:
+            progress.close()
+        for scene in report["scenes"]:
+            result = scene["math"]
+            baseline = scene["heuristic"]
+            print(f"  {scene['candidate']:03d}: Heuristik={baseline['accepted']} ({baseline['category']}) | "
+                  f"Mathematik={result['status']}, Aktionen={len(result['actions'])}, "
+                  f"Ball+Keeper={result['usable_coverage']:.1%}")
+            if "math_native" in scene:
+                native = scene["math_native"]
+                print(f"       Native Ball-Suche: {native['status']}, Aktionen={len(native['actions'])}, "
+                      f"Ball+Keeper={native['usable_coverage']:.1%}, Scan={scene['native_search']['status']}")
+            elif "native_search" in scene:
+                print(f"       Native Ball-Suche fehlgeschlagen: {scene['native_search']['error']}")
+        print(f"Mathematik-Report: {report['report']}")
+        return int(report["status"]!="completed")
     if args.command == "debug-export":
         from .diagnostics import export_split_debug_archives
         output = args.output.expanduser().resolve() if args.output else (video if (video / "debug").is_dir() else video.with_name(video.stem + "_goalkeeper_highlights"))

@@ -62,14 +62,17 @@ class TiledBallDetector:
         self.model=None
 
 
-def native_search(manifest, candidate, store, detector, stamps, seen: set[int]):
+def native_search(manifest, candidate, store, detector, stamps, seen: set[int], *, progress=None):
     """Use actual decoded frame coordinates; never inject predicted/occluded positions."""
     source,_=manifest.locate(candidate.trigger_time)
     observations=[]
     diagnostics={"requested":len(stamps),"decoded":0,"frames_with_ball":0,"observations":0,"read_errors":0}
     cap=cv2.VideoCapture(str(source.path))
     try:
-        for stamp in sorted(set(stamps)):
+        ordered = sorted(set(stamps))
+        for n,stamp in enumerate(ordered,1):
+            if progress and (n == 1 or n % 10 == 0 or n == len(ordered)):
+                progress(n,len(ordered))
             if not source.global_start_seconds<=stamp<source.global_end_seconds:
                 continue
             local=stamp-source.global_start_seconds

@@ -796,3 +796,9 @@ Use `analyze VIDEO --output EXISTING --reclassify-only --football-review --qwen-
 - Add nine selectable comparison variants with native video, dense source-local sampling, higher spatial resolution, keeper detail plus full field, evidence-focused prompt/validation, combined inputs and strict same-checkpoint BF16.
 - Report actual input grids, visual tokens, source frame timing, paired hashes, per-selection counts, GPU-memory peaks and explicit partial/load/inference failures. Release model resources between precisions.
 - Preserve the baseline and read-only review contract; no detection, accepted/rejected decisions, clips or production model changes. Real CUDA/video recognition quality still requires validation.
+
+## 0.16.43 — P0: mathematical goalkeeper action review
+
+- Add independent offline `math-review`: frozen original heuristic acceptance/category, original short-gap trajectory baseline, improved motion-continuity/actor-aware control and release hypotheses, and matching previous football-review Qwen proposals in one report.
+- Link short missing-detection fragments by two-sided velocity, size and competing-hypothesis checks; preserve actual observed evidence and gap duration. Require observed approach/controlled motion/release instead of proximity alone. Keep separate field-player direction changes and distinguish abstention from reliable distant-ball evidence.
+- Optional full cached timeline scan and selected-window high-resolution ball redetection, without Qwen, full YOLO person retracking or clip exports. Source boundaries and unchanged production settings remain mandatory. No-contact goals and corners are not evaluated by the new math review.

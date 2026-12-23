@@ -478,3 +478,17 @@ selection. Counts are window proposals, **not** distinct highlights or
 accuracy. The report remains a comparison, requiring visual inspection and
 later testing with other recordings; no production model is chosen
 automatically. Runtime increases with the dense windows.
+
+## v0.16.43 — Mathematischer Vergleich (P0)
+
+Die bestehende Analyse wird nicht verändert. Der neue Vergleich lädt ausschließlich den gespeicherten Vor-Qwen-Kandidatenstand und die Trackingdaten. Ohne Qwen, ohne neue Referenzdatei, ohne Clipschnitt:
+
+```powershell
+goalkeeper-highlights math-review "C:\videoanalyse\MEIN_SPIEL" --indices 1 16 29
+```
+
+Optional `--qwen-report PFAD_ZUR_REPORT_JSON` (bestehender `football-review`-Report derselben Analyse) ergänzt die visuellen Entscheidungen für exakt dieselben Szenen. Ohne `--indices` werden die Kandidaten aus dem angegebenen Qwen-Report übernommen, sonst alle gespeicherten Kandidaten. `--full-timeline` ergänzt eine kandidatenunabhängige Suche im gesamten Trackingcache. Es handelt sich nicht um eine Messung der tatsächlichen Erkennungsqualität ohne manuelle Sichtprüfung.
+
+Für bessere Ballbeobachtungen zusätzlich `--source PFAD_ZU_DEN_ORIGINALVIDEOS` angeben. Dann werden in den ausgewählten Szenen die gespeicherten Frames mit Full-Frame- und überlappender Kachel-Ballerkennung erneut geprüft. Die ursprüngliche Ballspur und die ergänzte Spur werden separat ausgewertet; die Torwartidentität bleibt unverändert. `--ball-model PFAD_ZU_WEIGHTS` ist optional (Standard `yolo11s.pt`). Die Quelldateien müssen mit dem gespeicherten Manifest übereinstimmen. Rechenzeit kann deutlich steigen, aber es findet keine vollständige Neuanalyse statt.
+
+Report: `debug/math_review/run_*/report.json`. `motion_supported` bezeichnet einen mathematisch gestützten Bewegungsvorschlag, keinen sicher nachgewiesenen Ballkontakt. `unknown` ist kein Negativurteil. `observed_no_contact` setzt durchgehende zuverlässige Ball-/Keeper-Sichtbarkeit und deutlichen Abstand voraus. Gegentore, Ecken und andere Situationen ohne Kontakt werden von diesem Vergleich nicht entschieden. Produktion und Qwen bleiben unverändert, bis die Qualität des Vergleichspfads am Video geprüft wurde.

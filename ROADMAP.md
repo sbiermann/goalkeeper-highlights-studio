@@ -301,3 +301,11 @@ Use `analyze VIDEO --output EXISTING --reclassify-only --football-review --qwen-
 - [x] Per-variant/per-selection diagnostics and explicit failure reporting without rerunning detection or altering production decisions.
 - [ ] Run the same small scene selection on Windows/CUDA; inspect ball/actor attribution, correct categories and event intervals, not proposal counts alone.
 - [ ] Verify on independent matches before promoting any variant to production.
+
+## v0.16.43 — P0 mathematische Erkennung
+
+- [x] Isolated pre-Qwen snapshot and model-free motion A/B, plus matching prior visual proposals.
+- [x] Conservative two-sided track stitching, actor separation, arrival/control/release chains, visibility/ambiguity diagnostics and optional source-local full-cache search.
+- [x] Selected-window native tiled ball redetection path without full retracking.
+- [ ] Validate assisted ball recall and complete action chains on original videos on Windows/CUDA; compare correct intervals and classifications to actual video, not only positive counts. Evaluate additional recordings as they become available.
+- [ ] Separate geometric defended-goal/set-piece recognition (goals and corners without keeper contact); hybrid promotion only once verified. No-contact situations must not be discarded by contact-only evidence.
