@@ -560,14 +560,18 @@ Links und rechts beziehen sich auf das Bild.
 1. **Tor (gelb)** – linken Pfostenfuß, Mitte der weißen Torlinie am Boden und
    rechten Pfostenfuß anklicken. Danach die Latte links, mittig und rechts
    markieren. Die Mittelpunkte auf den tatsächlich gebogenen Linien wählen.
-2. **Strafraum (blau)** – die vom Tor entfernte Vorderlinie links, mittig und
+2. **Strafraum (16-m-Raum, blau)** – die vom Tor entfernte Vorderlinie links, mittig und
    rechts markieren. Dann je einen Punkt auf der linken und rechten Seitenlinie
    in Richtung Kamera wählen. Unsichtbare Seiten einzeln mit S überspringen.
-3. **Torraum (grün)** – dieselben Schritte für den Fünfmeterraum wiederholen.
+3. **5-m-Raum (grün)** – dieselben Schritte für den Fünfmeterraum wiederholen.
 4. Elfmeterpunkt und beide Eckbereiche markieren. Unsichtbare Eckbereiche
    mit S überspringen. Dort entfällt die direkte Eckenerkennung.
 
-Z nimmt einen Punkt zurück, R beginnt neu, Enter bestätigt, Esc bricht ab.
+Die grüne Vorderlinie des Fünfmeterraums liegt zwischen Torlinie und
+Elfmeterpunkt. Beim Bewegen der Maus erscheint eine Vorschau. Ein roter Ring
+zeigt eine ungültige Position. Ein abgelehnter Klick zählt nicht und die
+bisherigen Flächen bleiben sichtbar. Erneut klicken oder mit Z den letzten
+angenommenen Punkt zurücknehmen. R beginnt neu, Enter bestätigt, Esc bricht ab.
 Bei unveränderter Kameraposition und identischem Bildausschnitt übernimmt K
 die Punkte der vorigen Datei. Vor dem Bestätigen die Vorschau prüfen.
 

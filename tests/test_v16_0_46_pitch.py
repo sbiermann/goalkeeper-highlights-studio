@@ -99,3 +99,54 @@ def test_second_source_copy_and_skip(monkeypatch):
     keys = iter([ord("k"), ord("z"), ord("s"), 13])
     monkeypatch.setattr(cv2, "waitKey", lambda _: next(keys))
     assert mark(frame, "camera", profile()) == profile()
+
+
+def test_wrong_six_yard_line_keeps_overlays_and_allows_retry(monkeypatch):
+    frame = np.zeros((600, 1000, 3), np.uint8)
+    for name in ("namedWindow", "destroyAllWindows"):
+        monkeypatch.setattr(cv2, name, lambda *a: None)
+    monkeypatch.setattr(cv2, "getWindowProperty", lambda *a: 1)
+    ui = {}
+    monkeypatch.setattr(cv2, "setMouseCallback", lambda _, cb: ui.update(click=cb))
+    monkeypatch.setattr(cv2, "imshow", lambda _, image: ui.update(image=image))
+    points = profile()["points"]
+
+    def send(point):
+        ui["click"](
+            cv2.EVENT_LBUTTONDOWN,
+            round(point[0] * 1000),
+            round(point[1] * 600),
+            0,
+            None,
+        )
+
+    def actions():
+        for point in points[:11]:
+            if point is None:
+                yield ord("s")
+            else:
+                send(point)
+        send(points[0])
+        yield 13
+        assert tuple(ui["image"][420, 98]) == (0, 0, 255)
+        send(points[11])
+        send(points[12])
+        send([0.78, 0.78])
+        yield 13
+        image = ui["image"]
+        assert image[180, 500].any() and image[340, 500].any()
+        assert tuple(image[468, 788]) == (0, 0, 255)
+        send(points[13])
+        yield ord("s")
+        yield ord("s")
+        send([0.50, 0.70])
+        yield 13
+        assert ui["image"][400, 500, 1] > image[400, 500, 1]
+        send(points[16])
+        yield ord("s")
+        yield ord("s")
+        yield 13
+
+    keys = actions()
+    monkeypatch.setattr(cv2, "waitKey", lambda _: next(keys))
+    assert mark(frame, "camera", None) == profile()

@@ -330,3 +330,7 @@ Use `analyze VIDEO --output EXISTING --reclassify-only --football-review --qwen-
 
 - [x] Support curved lines and partially visible areas in cached A/B/C/D review.
 - [ ] Verify alignment at the posts, centre and frame edges across camera setups.
+
+## 0.16.47 – Calibration feedback
+
+- [x] Preview unfinished lines, preserve valid overlays and retry invalid clicks.

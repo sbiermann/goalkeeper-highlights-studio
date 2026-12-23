@@ -516,3 +516,8 @@ clips in the run-specific review folder.
 Use the same measured curves for A/B/C/D review and diagnostics. Keep legacy
 profiles readable and treat inferred side boundaries as approximate. Preserve
 original tracking coordinates when changing calibration.
+
+## 0.16.47 – Calibration feedback
+
+Keep accepted contours visible when a mark is rejected. Preview points must
+never enter saved profiles without a valid click.

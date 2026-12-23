@@ -20,7 +20,7 @@ STEPS = [
     "Tor: Latte rechts",
     *[
         f"{name}: {hint}"
-        for name in ("Strafraum", "Torraum")
+        for name in ("Strafraum (16-m-Raum)", "5-m-Raum")
         for hint in (
             "Vorderlinie links",
             "Vorderlinie Mitte",
@@ -75,7 +75,7 @@ def field_lines(points: list, w: int, h: int) -> tuple[list, list]:
         if np.any(at(ground, front[:, 0]) - front[:, 1] < h * 0.005):
             raise ValueError("Vorderlinie muss oberhalb der Torlinie liegen")
         if offset == 11 and np.any(front[:, 1] <= at(lines[2], front[:, 0])):
-            raise ValueError("Torraum muss naeher zur Kamera als Strafraum liegen")
+            raise ValueError("5-m-Raum muss naeher zur Kamera als Strafraum liegen")
         lines.append(front)
         sides = []
         for j, (edge, start) in enumerate(((0, front[0]), (w, front[-1]))):
@@ -147,9 +147,14 @@ class Pitch:
                     raise ValueError("Fehlender Pflichtpunkt")
                 xy(point)
             shapes, lines = field_lines(points, width, height)
-            pitch = cls(*shapes, xy(points[16]), [xy(p) for p in points[17:] if p is not None], lines)
+            pitch = cls(
+                *shapes,
+                xy(points[16]),
+                [xy(p) for p in points[17:] if p is not None],
+                lines,
+            )
             if not pitch.inside(pitch.area, pitch.spot) or pitch.inside(pitch.small, pitch.spot):
-                raise ValueError("Elfmeterpunkt zwischen Strafraum- und Torraumlinie markieren")
+                raise ValueError("Elfmeterpunkt zwischen 16-m-Raum und 5-m-Raum markieren")
             return pitch
         shapes = []
         for i in (0, 4, 8):
@@ -219,51 +224,127 @@ def mark(frame: np.ndarray, name: str, previous: dict | None) -> dict:
     base = cv2.resize(frame, None, fx=scale, fy=scale)
     h, w = base.shape[:2]
 
+    cursor = None
+    error = ""
+
+    def validate(candidate):
+        n = len(candidate)
+        if n >= 17:
+            Pitch.load(
+                {"model": "wide-v1", "points": candidate + [None] * (len(STEPS) - n)},
+                w,
+                h,
+            )
+        else:
+            _, lines = field_lines(candidate, w, h)
+            if 7 <= n <= 9 or 12 <= n <= 14:
+                x, y = np.asarray(candidate[-1]) * [w, h]
+                if y >= at(lines[0], x) - h * 0.005:
+                    raise ValueError("Weiter oben im Bild markieren, vor der Torlinie auf dem Feld")
+                if n >= 12 and y <= at(lines[2], x):
+                    raise ValueError("5-m-Raum im Bild unterhalb der blauen Vorderlinie markieren")
+            for start in (0, 3, 6, 11):
+                if n == start + 2 and candidate[-1][0] - candidate[-2][0] < 0.025:
+                    raise ValueError("Mitte weiter rechts als den linken Punkt setzen")
+                if n == start + 3:
+                    curve(candidate[start:n], w, h)
+
     def click(event, x, y, flags, data):
-        if event == cv2.EVENT_LBUTTONDOWN and len(points) < len(STEPS):
-            points.append([x / w, y / h])
+        nonlocal cursor, error
+        if not (0 <= x < w and 0 <= y < h) or len(points) >= len(STEPS):
+            return
+        cursor = [x / w, y / h]
+        if event == cv2.EVENT_LBUTTONDOWN:
+            try:
+                validate(points + [cursor])
+            except ValueError as exc:
+                error = str(exc)
+                return
+            points.append(cursor)
+            cursor = None
+            error = ""
 
     cv2.namedWindow(title, cv2.WINDOW_AUTOSIZE)
     cv2.setMouseCallback(title, click)
     try:
-        error = ""
         while True:
             view = base.copy()
-            error = ""
-            try:
-                shapes, _ = field_lines(points, w, h)
-                paint(view, shapes)
-                if len(points) == len(STEPS):
-                    Pitch.load({"model": "wide-v1", "points": points}, w, h)
-            except ValueError as exc:
-                error = str(exc)
+            n = len(points)
+            preview = points
+            if cursor is not None and n < len(STEPS):
+                try:
+                    validate(points + [cursor])
+                    preview = points + [cursor]
+                except ValueError:
+                    pass
+            shapes, _ = field_lines(preview, w, h)
+            paint(view, shapes)
+            # Show each unfinished line before its polygon can be filled.
+            for start, color in zip((0, 3, 6, 11), (COLORS[0], *COLORS)):
+                line = preview[start : start + 3]
+                if len(line) == 2 or (len(line) == 3 and (n < start + 3 or n < 6)):
+                    path = curve(line, w, h) if len(line) == 3 else np.asarray(line) * [w, h]
+                    cv2.polylines(view, [np.int32(path)], False, color, 3)
+            if cursor is not None:
+                marker = (0, 0, 255) if preview is points else (255, 255, 255)
+                cv2.circle(view, (round(w * cursor[0]), round(h * cursor[1])), 8, marker, 2)
             for i, p in enumerate(points):
                 if p is not None:
                     color = COLORS[0 if i < 6 else 1 if i < 11 else 2] if i < 16 else (255, 255, 255)
                     cv2.circle(view, (round(w * p[0]), round(h * p[1])), 4, color, -1)
             prompt = STEPS[len(points)] if len(points) < len(STEPS) else "Enter: speichern"
+            hint = ""
+            if 11 <= n <= 13:
+                hint = "Gruen: Vorderlinie des 5-m-Raums zwischen Torlinie und Elfmeterpunkt, vor dem Tor auf dem Feld"
+            if 6 <= n <= 8:
+                hint = "Blau: Vorderlinie des 16-m-Raums hinter dem Elfmeterpunkt in Richtung Mittelfeld"
             for j, line in enumerate(
                 [
                     f"{name} | {prompt}",
                     "Z: zurueck   R: neu   Esc: abbrechen"
                     + ("   K: vorherige Kamera kopieren" if previous else ""),
-                    error,
+                    hint,
+                    ("Punkt abgelehnt: " + error + " | Erneut klicken oder Z") if error else "",
                 ]
             ):
-                cv2.putText(view, line, (10, 25 + 23 * j), cv2.FONT_HERSHEY_SIMPLEX, 0.58, (0, 0, 0), 4)
                 cv2.putText(
-                    view, line, (10, 25 + 23 * j), cv2.FONT_HERSHEY_SIMPLEX, 0.58, (255, 255, 255), 1
+                    view,
+                    line,
+                    (10, 25 + 23 * j),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.58,
+                    (0, 0, 0),
+                    4,
+                )
+                cv2.putText(
+                    view,
+                    line,
+                    (10, 25 + 23 * j),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.58,
+                    (255, 255, 255),
+                    1,
                 )
             cv2.imshow(title, view)
             key = cv2.waitKey(35) & 255
             if key == 27 or cv2.getWindowProperty(title, cv2.WND_PROP_VISIBLE) < 1:
                 raise ValueError("Calibration cancelled")
+            if (
+                key in (ord("z"), 8, ord("r"))
+                or (key == ord("k") and previous)
+                or (key == ord("s") and len(points) in OPTIONAL)
+            ):
+                cursor, error = None, ""
             if key in (ord("z"), 8) and points:
                 points.pop()
             if key == ord("r"):
                 points.clear()
             if key == ord("k") and previous:
-                points[:] = previous["points"]
+                try:
+                    validate(previous["points"])
+                    points[:] = previous["points"]
+                except ValueError as exc:
+                    error = str(exc)
             if key == ord("s") and len(points) in OPTIONAL:
                 points.append(None)
             if key in (10, 13) and len(points) == len(STEPS) and not error:
@@ -292,7 +373,8 @@ def calibration(output: Path, manifest: dict, store, renew: bool) -> dict[str, P
                 cap.release()
         tmp = file.with_suffix(".tmp")
         tmp.write_text(
-            json.dumps({"manifest": manifest, "profiles": profiles}, indent=2), encoding="utf-8"
+            json.dumps({"manifest": manifest, "profiles": profiles}, indent=2),
+            encoding="utf-8",
         )
         tmp.replace(file)
     if not file.exists():

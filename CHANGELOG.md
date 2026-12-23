@@ -826,3 +826,8 @@ Use `analyze VIDEO --output EXISTING --reclassify-only --football-review --qwen-
 - Fit curved goal and field boundaries from visible line samples. Share
   geometry between the tinted preview, diagnostics, depth and woodwork checks.
 - Allow skipped side markers and retain support for 0.16.45 profiles.
+
+## 0.16.47 – Calibration feedback
+
+- Keep accepted areas visible during corrections. Show live line previews,
+  distinguish the 5.5 m and 16.5 m lines and reject misplaced marks immediately.
