@@ -802,3 +802,12 @@ Use `analyze VIDEO --output EXISTING --reclassify-only --football-review --qwen-
 - Add independent offline `math-review`: frozen original heuristic acceptance/category, original short-gap trajectory baseline, improved motion-continuity/actor-aware control and release hypotheses, and matching previous football-review Qwen proposals in one report.
 - Link short missing-detection fragments by two-sided velocity, size and competing-hypothesis checks; preserve actual observed evidence and gap duration. Require observed approach/controlled motion/release instead of proximity alone. Keep separate field-player direction changes and distinguish abstention from reliable distant-ball evidence.
 - Optional full cached timeline scan and selected-window high-resolution ball redetection, without Qwen, full YOLO person retracking or clip exports. Source boundaries and unchanged production settings remain mandatory. No-contact goals and corners are not evaluated by the new math review.
+
+## 0.16.44 – Global ball trajectory diagnostics
+
+- Add Viterbi-style decoding with two Kalman motion modes, background
+  translation compensation, shoe/static rejection and ambiguity checks.
+- Track possible control through short occlusions and expose original-only
+  proposals, phase history and Qwen comparisons separately.
+- Cache complete native measurements by source, model and frame schedule.
+  Add optional annotated MP4 diagnostics and explicit cache refresh.

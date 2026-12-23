@@ -469,3 +469,11 @@ Use `analyze VIDEO --output EXISTING --reclassify-only --football-review --qwen-
 - Keep all ball hypotheses; reject shoe/static ambiguity, competing actors/balls and discontinuities. Stitch only mutually unique, short, two-sided velocity-consistent fragments without intervening supported alternatives. Never generate ball observations or count unobserved gaps as control. Separate arrival, relative control and release from field-player changes; velocity is image-space, not metric. No contact claim or football outcome from proximity alone.
 - Missing observations/keeper/competing hypotheses remain unknown; sustained reliable distant observations are negative *contact* evidence only. Corners, conceded goals and other no-contact context remain explicitly unevaluated, never rejected by the math path.
 - Optional `--full-timeline` searches the entire cached timeline independently of candidate selection, restarting at every source. Optional `--source VIDEO` scans only selected candidate windows with native full-frame/overlapping tiles and reports cached vs enhanced geometry separately. Require exact cached source manifest; match actual decoded frames, never rewrite the database. `--ball-model` may select alternate local weights; no new model required. Report at `debug/math_review/run_*/report.json`.
+
+## 0.16.44 – Global math review
+
+Keep the global path experimental and source-local. Preserve both 0.16.43
+comparators and original-only proposals. Never turn extrapolated states into
+observations or overlapping Qwen proposals into accuracy. Invalidate the
+measurement cache when changing detector, alignment or camera settings.
+Only reuse complete scans and rejoin current keeper data on replay.

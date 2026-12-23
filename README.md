@@ -492,3 +492,43 @@ Optional `--qwen-report PFAD_ZUR_REPORT_JSON` (bestehender `football-review`-Rep
 Für bessere Ballbeobachtungen zusätzlich `--source PFAD_ZU_DEN_ORIGINALVIDEOS` angeben. Dann werden in den ausgewählten Szenen die gespeicherten Frames mit Full-Frame- und überlappender Kachel-Ballerkennung erneut geprüft. Die ursprüngliche Ballspur und die ergänzte Spur werden separat ausgewertet; die Torwartidentität bleibt unverändert. `--ball-model PFAD_ZU_WEIGHTS` ist optional (Standard `yolo11s.pt`). Die Quelldateien müssen mit dem gespeicherten Manifest übereinstimmen. Rechenzeit kann deutlich steigen, aber es findet keine vollständige Neuanalyse statt.
 
 Report: `debug/math_review/run_*/report.json`. `motion_supported` bezeichnet einen mathematisch gestützten Bewegungsvorschlag, keinen sicher nachgewiesenen Ballkontakt. `unknown` ist kein Negativurteil. `observed_no_contact` setzt durchgehende zuverlässige Ball-/Keeper-Sichtbarkeit und deutlichen Abstand voraus. Gegentore, Ecken und andere Situationen ohne Kontakt werden von diesem Vergleich nicht entschieden. Produktion und Qwen bleiben unverändert, bis die Qualität des Vergleichspfads am Video geprüft wurde.
+
+## 0.16.44 – Globale Ballbahn und Diagnosevideo
+
+Im Projektordner in PowerShell mit aktivierter virtueller Umgebung:
+
+```powershell
+$out = "C:\videoanalyse\MEIN_SPIEL"
+$src = "C:\videorohdaten\MEIN_SPIEL"
+goalkeeper-highlights math-review $out --indices 1 16 29 --source $src --diagnostic-video
+```
+
+Die Nummern sind Beispiele für die gespeicherten Kandidaten. Optional ergänzt
+`--qwen-report "PFAD_ZUM_FOOTBALL_REVIEW_REPORT"` die früheren visuellen
+Entscheidungen. Quelle, Kandidaten und Zeitbereiche müssen übereinstimmen.
+Qwen wird dabei nicht gestartet. Ohne `--source` funktioniert der reine
+Trackingvergleich weiterhin, dann ohne Kamerakorrektur und Video.
+
+Beim ersten Lauf mit Quelle werden die Ballmessungen und die geschätzte
+Kameraverschiebung je Fenster in `debug/math_ball_cache` gespeichert.
+Der alte 0.16.43-Bericht enthält dafür zu wenig Rohdaten. Bei gleichem
+Quellpfad, Dateigröße, Änderungszeit, Modell und Zeitfenster genügt danach
+derselbe Aufruf. Der Cache spart die YOLO-Nachdetektion. Für die Videoausgabe
+werden die Originalbilder erneut gelesen. Mit `--refresh-cache` wird neu
+gemessen. Nur vollständige Scans werden wiederverwendet.
+
+Unter `debug/math_review/run_*` liegen report.json und optional stumme
+`trajectory_*.mp4`. Grün zeigt den gewählten Pfad, Rot die übrigen
+Ballkandidaten, Blau die ausgewählte Torwartposition. Die Zeit bezieht sich
+auf die gesamte Aufnahme. Die Linie endet bei größeren Lücken.
+`global_cached` und `global_native` ergänzen die bisherigen Auswertungen
+`math` und `math_native`. Der Pfad enthält Originalbildkoordinaten, die
+Bewegungsanalyse nutzt verschiebungskorrigierte Bildkoordinaten.
+`comparison` enthält auch die Qwen-Fensterzahlen, sofern angegeben.
+
+`original_only` erhält bisherige Hinweise separat, wenn die Fusion sie
+nicht bestätigt. Die Zustandsfolgen sind Hypothesen. Kurze Verdeckungen
+werden gekennzeichnet und zählen nicht als beobachtete Kontrolle.
+`unknown` lässt die Szene offen. Die Schätzung kompensiert Translation,
+keinen Zoom oder Kameraschnitt. Es gibt keine automatische Änderung der
+Produktionsclips oder Entscheidung über Ecken und Tore ohne Kontakt.

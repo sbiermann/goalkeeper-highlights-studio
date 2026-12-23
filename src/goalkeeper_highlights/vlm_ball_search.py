@@ -62,7 +62,7 @@ class TiledBallDetector:
         self.model=None
 
 
-def native_search(manifest, candidate, store, detector, stamps, seen: set[int], *, progress=None):
+def native_search(manifest, candidate, store, detector, stamps, seen: set[int], *, progress=None, on_frame=None):
     """Use actual decoded frame coordinates; never inject predicted/occluded positions."""
     source,_=manifest.locate(candidate.trigger_time)
     observations=[]
@@ -86,6 +86,8 @@ def native_search(manifest, candidate, store, detector, stamps, seen: set[int], 
             if index in seen:
                 continue
             seen.add(index)
+            if on_frame is not None:
+                on_frame(stamp,actual,frame)
             diagnostics["decoded"]+=1
             keeper,others=people_at(store,actual)
             boxes=detector(frame)

@@ -77,6 +77,8 @@ def parser() -> argparse.ArgumentParser:
     math_review.add_argument("video", type=Path, metavar="ANALYSIS_DIR")
     math_review.add_argument("--indices", nargs="+", type=int, help="1-based snapshot candidates; defaults to Qwen report selection or all candidates")
     math_review.add_argument("--qwen-report", type=Path, help="Existing football-review report.json; no model inference")
+    math_review.add_argument("--diagnostic-video", action="store_true", help="Render selected trajectory overlays (requires --source)")
+    math_review.add_argument("--refresh-cache", action="store_true", help="Repeat the selected native scans (requires --source)")
     math_review.add_argument("--full-timeline", action="store_true", help="Also search the entire cached timeline independently of existing candidates")
     math_review.add_argument("--source", type=Path, help="Optional original source for native tiled ball redetection; no retracking")
     math_review.add_argument("--ball-model", help="Local ball detector checkpoint for --source (default: yolo11s.pt)")
@@ -321,6 +323,7 @@ def main() -> int:
                 raise ValueError("--ball-model requires --source")
             report = math_review(video, indices=args.indices, qwen_report=args.qwen_report,
                                  source=args.source, ball_model=args.ball_model or "yolo11s.pt", full_timeline=args.full_timeline,
+                                 diagnostic_video=args.diagnostic_video, refresh_cache=args.refresh_cache,
                                  progress=progress.update)
         except Exception as exc:
             print(f"\nFEHLER: {exc}", file=sys.stderr)
@@ -339,6 +342,12 @@ def main() -> int:
                       f"Ball+Keeper={native['usable_coverage']:.1%}, Scan={scene['native_search']['status']}")
             elif "native_search" in scene:
                 print(f"       Native Ball-Suche fehlgeschlagen: {scene['native_search']['error']}")
+            motion = scene.get("global_native",scene["global_cached"])
+            print(f"       Globale Bahn: {motion['status']}, Aktionen={len(motion['actions'])}, "
+                  f"Original separat={len(motion['preserved_original_actions'])}, "
+                  f"Cache-Treffer={scene.get('native_search',{}).get('cache_hit',False)}")
+            if "video_error" in scene:
+                print(f"       Video: {scene['video_error']}",file=sys.stderr)
         print(f"Mathematik-Report: {report['report']}")
         return int(report["status"]!="completed")
     if args.command == "debug-export":

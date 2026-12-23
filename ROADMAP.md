@@ -309,3 +309,11 @@ Use `analyze VIDEO --output EXISTING --reclassify-only --football-review --qwen-
 - [x] Selected-window native tiled ball redetection path without full retracking.
 - [ ] Validate assisted ball recall and complete action chains on original videos on Windows/CUDA; compare correct intervals and classifications to actual video, not only positive counts. Evaluate additional recordings as they become available.
 - [ ] Separate geometric defended-goal/set-piece recognition (goals and corners without keeper contact); hybrid promotion only once verified. No-contact situations must not be discarded by contact-only evidence.
+
+## 0.16.44 – Mathematical trajectory P0
+
+- [x] Global path, two motion models, camera translation, original evidence
+  preservation, static/foot filters, occlusion and phase tracking.
+- [x] Diagnostic MP4, reusable measurement cache and per-scene comparisons.
+- [ ] Verify on the original Windows/CUDA recordings. Review ball identity,
+  possession and release against the video before production use.

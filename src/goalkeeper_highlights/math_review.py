@@ -348,8 +348,11 @@ def _qwen_comparison(report: dict, index: int, start: float,end: float, source: 
 
 def math_review(output: Path, *, indices: list[int] | None = None,
                 qwen_report: Path | None = None, source: Path | None = None,
-                ball_model: str = "yolo11s.pt", full_timeline: bool = False, progress=None) -> dict:
+                ball_model: str = "yolo11s.pt", full_timeline: bool = False, diagnostic_video: bool = False,
+                refresh_cache: bool = False, progress=None) -> dict:
     """Compare frozen heuristic candidates, improved geometry and existing visual results."""
+    if (diagnostic_video or refresh_cache) and source is None:
+        raise ValueError("Diagnostic video and cache refresh require --source")
     database = output/"analysis.sqlite3"
     if not database.is_file() or not (output/"source_manifest.json").is_file():
         raise ValueError("Complete existing analysis directory required")
@@ -382,6 +385,10 @@ def math_review(output: Path, *, indices: list[int] | None = None,
             if native_manifest.as_dict()!=payload:
                 raise ValueError("Original source timeline differs from cached analysis")
             detector = TiledBallDetector(ball_model)
+        parent = output/"debug"/"math_review"
+        parent.mkdir(parents=True,exist_ok=True)
+        root = Path(mkdtemp(prefix="run_",dir=parent))
+        path = root/"report.json"
         report = {"status":"completed","mode":"cached_plus_native_ball" if detector else "cached_only",
                   "rules":asdict(rules),"qwen_report":str(qwen_report) if qwen_report else None,
                   "note":"Original heuristic = frozen pre-Qwen snapshot, not an earlier release. "
@@ -409,28 +416,20 @@ def math_review(output: Path, *, indices: list[int] | None = None,
                                   "event_score":candidate.event_score,"reason":candidate.rejection_reason,
                                   "action_start":candidate.action_start,"action_end":candidate.action_end},
                      "math":evaluate(observations,times,start,end,rules)}
+            scene["global_cached"] = global_motion(observations,observations,{},scene["math"],rules)
             if visual:
                 scene["qwen"] = _qwen_comparison(visual,index,start,end,item.path)
             if detector is not None:
                 try:
-                    from .vlm_ball_search import native_search, iou
-                    # Scan every cached frame in the selected window (full-frame
-                    # plus native overlapping tiles). Actual decoded timestamps
-                    # must match; retain all observations separately in diagnostics.
-                    extra,diagnostics = native_search(native_manifest,candidate,store,detector,times,set(),
-                        progress=(lambda i,total: progress((n+i/max(1,total))/len(indices),
+                    from .math_native import measurements
+                    from .vlm_ball_search import iou
+                    extra,diagnostics,shifts = measurements(output,native_manifest,candidate,store,
+                        detector,times,refresh_cache,
+                        (lambda i,total: progress((n+i/max(1,total))/len(indices),
                             f"Mathematik {n+1}/{len(indices)}: Ball-Suche {i}/{total}")) if progress else None)
-                    # Do not assume both source files use the same FPS. Match
-                    # only actual decoded frames to their nearest cached time.
                     groups = defaultdict(list)
-                    for x in observations:
+                    for x in [*observations,*extra]:
                         groups[x.timestamp].append(x)
-                    for x in extra:
-                        pos = bisect_left(times,x.timestamp)
-                        nearest = min(times[max(0,pos-1):pos+1],key=lambda t:abs(t-x.timestamp),default=None)
-                        if nearest is None or abs(nearest-x.timestamp)>.025:
-                            continue
-                        groups[nearest].append(replace(x,timestamp=nearest,flags=[]))
                     combined = []
                     for group in groups.values():
                         kept = []
@@ -444,8 +443,32 @@ def math_review(output: Path, *, indices: list[int] | None = None,
                     native_rules = replace(rules,confidence=.06)
                     scene["math_native"] = evaluate(combined,times,start,end,native_rules)
                     scene["native_rules"] = asdict(native_rules)
+                    # Preserve original coordinates when native tiles duplicate a box.
+                    fused = list(observations)
+                    base = defaultdict(list)
+                    for x in observations:
+                        base[x.timestamp].append(x)
+                    fused.extend(x for x in extra if not any(iou(x.box,y.box)>=.5 for y in base[x.timestamp]))
+                    scene["global_native"] = global_motion(fused,observations,shifts,scene["math"],native_rules)
+                    if diagnostic_video:
+                        from .math_native import render
+                        clip = root/f"trajectory_{index:03d}.mp4"
+                        try:
+                            render(clip,item,times,fused,scene["global_native"],store)
+                            scene["diagnostic_video"] = str(clip)
+                        except Exception as exc:
+                            clip.unlink(missing_ok=True)
+                            scene["video_error"] = str(exc)
+                            report["status"] = "completed_with_errors"
                 except Exception as exc:
                     scene["native_search"] = {"status":"failed","error":f"{type(exc).__name__}: {exc}"}
+            motion = scene.get("global_native",scene["global_cached"])
+            scene["comparison"] = {"heuristic_accepted":candidate.accepted,
+                "original":scene["math"]["status"],"global_cached":scene["global_cached"]["status"],
+                "native":scene.get("math_native",{}).get("status"),
+                "global_native":scene.get("global_native",{}).get("status"),
+                "preserved":len(motion["preserved_original_actions"]),
+                "qwen_windows":{k:v["counts"] for k,v in scene.get("qwen",{}).items()}}
             report["scenes"].append(scene)
         if full_timeline:
             report["timeline"] = []
@@ -455,23 +478,23 @@ def math_review(output: Path, *, indices: list[int] | None = None,
                 start,end = item.global_start_seconds,item.global_end_seconds
                 times = [float(row[0]) for row in store.connection.execute(
                     "SELECT timestamp FROM frames WHERE timestamp>=? AND timestamp<? ORDER BY timestamp",(start,end))]
-                result = evaluate(cached_observations(store,start,end,rules.confidence),times,start,end,rules)
+                obs = cached_observations(store,start,end,rules.confidence)
+                result = evaluate(obs,times,start,end,rules)
+                result["global_cached"] = global_motion(obs,obs,{},result,rules)
                 # Compare against every snapshot candidate, not merely the
                 # selected examples. A discovered action is not ground truth.
-                for action in result["actions"]:
+                for action in result["actions"]+result["global_cached"]["actions"]:
                     action["overlapping_candidates"] = [i for i,p in enumerate(snapshot,1)
                         if p["start"] < action["end"] and p["end"] > action["start"]]
                 report["timeline"].append({"source":item.path,"start":start,"end":end,"math":result})
+        report["global_counts"] = dict(Counter(
+            s.get("global_native",s["global_cached"])["status"] for s in report["scenes"]))
         report["counts"] = dict(Counter(s["math"]["status"] for s in report["scenes"]))
         if detector is not None:
             report["native_counts"] = dict(Counter(s.get("math_native",{}).get("status","unknown") for s in report["scenes"]))
             if any(s["native_search"]["status"]!="completed" for s in report["scenes"]):
                 report["status"] = "completed_with_errors"
         report["wall_seconds"] = round(perf_counter()-started,3)
-        parent = output/"debug"/"math_review"
-        parent.mkdir(parents=True,exist_ok=True)
-        root = Path(mkdtemp(prefix="run_",dir=parent))
-        path = root/"report.json"
         report["report"] = str(path)
         path.write_text(json.dumps(report,indent=2,ensure_ascii=False),encoding="utf-8")
         if progress:
@@ -481,3 +504,46 @@ def math_review(output: Path, *, indices: list[int] | None = None,
         if detector is not None:
             detector.close()
         store.close()
+
+
+def global_motion(values, originals, shifts, baseline, rules):
+    from .math_path import optimize, phases
+    paths,summary = optimize(values,{id(x) for x in originals},shifts)
+    actions,rows,states = [],[],[]
+    ambiguous = set(summary["ambiguous_times"])
+    for number,path in enumerate(paths):
+        # A fresh unsupported fragment must not gain contact credibility from
+        # running the optimizer. Re-apply local spatial and actor validation.
+        tracks,_ = stitch_fragments(build_tracks(path),rules)
+        current,_ = actions_for_tracks(tracks,rules)
+        current = [a for a in current if not any(a["start"]<=t<=a["end"] for t in ambiguous)]
+        for action in current:
+            action["segment"] = number
+            action["coordinates"] = "camera_stabilized_pixels"
+            actions.append(action)
+        state_rows = phases([[replace(x,keeper=None) if x.timestamp in ambiguous or not supported(x)
+                              else x for x in path]])
+        states.extend(state_rows)
+        for x in path:
+            dx,dy = shifts.get(x.timestamp,(0.,0.))
+            phase = "tracking" if supported(x) else "unverified"
+            if x.timestamp in ambiguous:
+                phase = "ambiguous"
+            for chain in state_rows:
+                for step in chain:
+                    if step[1]==x.timestamp:
+                        phase = step[0]
+            for a in current:
+                if a["start"]<=x.timestamp<=a["end"]:
+                    phase = ("arrival" if x.timestamp<a["near_start"] else
+                             "departure" if x.timestamp>a["near_end"] else a["kind"])
+            rows.append({"segment":number,"time":x.timestamp,"phase":phase,
+                         "center":[x.center[0]+dx,x.center[1]+dy],"camera_shift":[dx,dy]})
+    # Retain unsupported-by-fusion baseline evidence for inspection without
+    # promoting it to an independently corroborated or negative decision.
+    preserved = [a for a in baseline["actions"] if not any(
+        b["kind"]==a["kind"] and b["near_start"]<=a["near_end"] and
+        b["near_end"]>=a["near_start"] for b in actions)]
+    return {**summary,"path":rows,"actions":actions,"preserved_original_actions":preserved,
+            "state_hypotheses":states,"context_status":"not_evaluated",
+            "status":"motion_supported" if actions else "original_only" if preserved else "unknown"}
