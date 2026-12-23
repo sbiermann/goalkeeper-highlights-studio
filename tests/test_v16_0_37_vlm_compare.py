@@ -46,6 +46,11 @@ def test_native_qwen3_processor_consumes_same_frames_without_resampling():
     assert frames["prepared_sha256"]==video["prepared_sha256"]
     assert frames["image_grid_thw"][0][1:]==video["video_grid_thw"][0][1:]
     assert frames["pixel_values"]["sha256"]!=video["pixel_values_videos"]["sha256"]
+    _,high=backend.prepare(images,6.25,"video","Test",image_token_budget=1536)
+    assert high["represented_frames"]==video["represented_frames"]
+    assert high["visual_tokens"]>video["visual_tokens"]
+    assert high["prepared_sha256"]!=video["prepared_sha256"]
+    assert high["requested_image_token_budget"]==1536
 
 
 def test_comparison_read_only_and_load_failure_isolated(tmp_path,monkeypatch):

@@ -47,6 +47,7 @@ def parser() -> argparse.ArgumentParser:
     analyze.add_argument("--qwen-audit-indices", nargs="+", type=int, help="1-based preclassification candidate numbers for either Qwen audit; default: three distributed visual-review candidates")
     analyze.add_argument("--football-review", action="store_true", help="Read-only four-category football review of cached candidates or time ranges")
     analyze.add_argument("--football-range", nargs=2, type=float, action="append", metavar=("START","END"), help="Global seconds; repeat for multiple ranges")
+    analyze.add_argument("--football-variants", nargs="+", choices=["all","baseline","video","dense-6","dense-12","highres","detail","evidence","combined","bf16"], help="Controlled read-only football review variants; default baseline, or use all")
     analyze.add_argument("--vlm-compare", action="store_true", help="Compare local vision-language checkpoints on identical cached-source frames and native video input")
     analyze.add_argument("--vlm-frame-count", type=int, choices=[8,12,16], help="Frames per uniform comparison sequence (default: 12)")
     analyze.add_argument("--vlm-ball-model", help="Optional local football-trained YOLO weights for native tiled diagnostic ball search")
@@ -375,8 +376,8 @@ def main() -> int:
             if isinstance(diff, dict):
                 print(f"  Diff zur Baseline: {diff.get('improvement_percent', 0.0):.2f}%")
         else:
-            if args.football_range and not args.football_review:
-                raise ValueError("--football-range requires --football-review")
+            if (args.football_range or args.football_variants) and not args.football_review:
+                raise ValueError("--football-range and --football-variants require --football-review")
             if args.football_review:
                 if (not args.reclassify_only or args.overwrite or args.retrack_only or args.rebuild_highlights_only
                         or args.duration is not None or args.only_last_source or args.qwen is False
@@ -389,10 +390,14 @@ def main() -> int:
                 progress = TerminalProgress()
                 try:
                     report = football_review(video, output, cfg, indices=args.qwen_audit_indices,
-                        ranges=args.football_range, ffmpeg=args.ffmpeg, ffprobe=args.ffprobe, progress=progress.update)
+                        ranges=args.football_range, variants=args.football_variants, ffmpeg=args.ffmpeg, ffprobe=args.ffprobe, progress=progress.update)
                 finally:
                     progress.close()
                 print(f"Football review: {report['status']} — {report['report']}")
+                for name, result in report["variants"].items():
+                    counts = result.get("counts", {})
+                    print(f"  {name}: {result['status']} | highlights={counts.get('highlight', 0)}, "
+                          f"none={counts.get('none', 0)}, unknown={counts.get('unknown', 0)}")
                 return int(report["status"] != "completed")
             if sum((args.qwen_input_audit,args.qwen_evidence_audit,args.vlm_compare))>1:
                 raise ValueError("Choose only one visual audit")

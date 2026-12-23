@@ -57,7 +57,7 @@ def internvl_video_frames(images: list[Any], side: int) -> list[Any]:
 
 
 class VisualBackend(Protocol):
-    def generate(self, images: list[Any], fps: float, mode: str, prompt: str) -> tuple[str, dict[str, Any]]: ...
+    def generate(self, images: list[Any], fps: float, mode: str, prompt: str, *, image_token_budget: int = 768) -> tuple[str, dict[str, Any]]: ...
     def close(self) -> None: ...
 
 
@@ -126,8 +126,12 @@ class TransformersBackend:
                             "loaded_4bit":bool(getattr(self.model,"is_loaded_in_4bit",False))}
         if profile.precision=="4bit" and not self.load_metadata["loaded_4bit"]:
             raise RuntimeError("Requested 4-bit mode was not loaded")
+        if profile.precision=="bf16" and (self.model.dtype != torch.bfloat16 or
+                self.load_metadata["loaded_4bit"] or getattr(self.model, "is_loaded_in_8bit", False) or
+                any(p.device.type != "cuda" for p in self.model.parameters())):
+            raise RuntimeError("Requested native BF16 mode was not loaded")
 
-    def prepare(self, images: list[Any], fps: float, mode: str, prompt: str) -> tuple[Any, dict[str,Any]]:
+    def prepare(self, images: list[Any], fps: float, mode: str, prompt: str, *, image_token_budget: int = 768) -> tuple[Any, dict[str,Any]]:
         if mode not in ("frames","video"):
             raise ValueError(f"Unknown visual input mode: {mode}")
         if mode=="frames":
@@ -155,7 +159,7 @@ class TransformersBackend:
             image_processor=self.processor.image_processor
             # Explicitly size the same pixels for both modes. Video processors
             # otherwise apply a total clip pixel cap that can shrink each frame.
-            prepared=budgeted_images(images,768,int(image_processor.patch_size),int(image_processor.merge_size))
+            prepared=budgeted_images(images,image_token_budget,int(image_processor.patch_size),int(image_processor.merge_size))
         if mode=="frames":
             kwargs["images"]=prepared
             if self.profile.family!="internvl":
@@ -174,6 +178,8 @@ class TransformersBackend:
         record=processor_record(inputs)
         record["prepared_sha256"]=input_digest(prepared)
         record["prepared_sizes"]=[list(im.size) for im in prepared]
+        if self.profile.family!="internvl":
+            record["requested_image_token_budget"]=image_token_budget
         # Do not claim successful native video input if only text/image
         # tensors were created. Qwen uses temporal grids; InternVL may
         # translate the video to its model-native sequence of visual tiles.
@@ -210,10 +216,13 @@ class TransformersBackend:
             patch=int(self.processor.image_processor.patch_size)
             if any(g[1:]!=[prepared[0].height//patch,prepared[0].width//patch] for g in grid):
                 raise ValueError("Processor changed the requested spatial grid")
+        if grid is not None and self.profile.family!="internvl":
+            merge=int(self.processor.image_processor.merge_size)
+            record["visual_tokens"]=sum(g[0]*g[1]*g[2]//(merge*merge) for g in grid)
         return inputs,record
 
-    def generate(self, images: list[Any], fps: float, mode: str, prompt: str) -> tuple[str, dict[str,Any]]:
-        inputs,record=self.prepare(images,fps,mode,prompt)
+    def generate(self, images: list[Any], fps: float, mode: str, prompt: str, *, image_token_budget: int = 768) -> tuple[str, dict[str,Any]]:
+        inputs,record=self.prepare(images,fps,mode,prompt,image_token_budget=image_token_budget)
         inputs={k:v.to(self.device) if isinstance(v,torch.Tensor) else v for k,v in inputs.items()}
         from transformers import StoppingCriteriaList
         length=inputs["input_ids"].shape[1]

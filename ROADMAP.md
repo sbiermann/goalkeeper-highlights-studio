@@ -294,3 +294,10 @@ Auto precision prefers BF16, then 4-bit, then FP16 on CUDA. Explicit precision r
 ## v0.16.41 — football-first diagnostic review
 
 Use `analyze VIDEO --output EXISTING --reclassify-only --football-review --qwen-audit-indices 1 16 29` or repeat `--football-range START END` (global seconds). Qwen3-VL-8B reviews overlapping 12-second full-field windows with 24 frames, using cached keeper boxes as optional hints. Four categories: A goal defense, B space defense, C distribution, D set pieces. No contact gate, no new YOLO, no reference labels, no clip or database changes. Raw proposals and timestamps in `debug/football_review/run_*/report.json`; overlapping proposals are not deduplicated and are not verified ground truth. Production pipeline unchanged pending evaluation.
+
+## v0.16.42 — P0 football-first quality comparison
+
+- [x] Isolated NF4/BF16, images/native video, dense 6.25/12.5 FPS target windows, higher spatial resolution, full-field/keeper detail and evidence-focused prompt ablations plus combined trial.
+- [x] Per-variant/per-selection diagnostics and explicit failure reporting without rerunning detection or altering production decisions.
+- [ ] Run the same small scene selection on Windows/CUDA; inspect ball/actor attribution, correct categories and event intervals, not proposal counts alone.
+- [ ] Verify on independent matches before promoting any variant to production.

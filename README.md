@@ -434,3 +434,47 @@ Unlike `--vlm-compare`, this updates the actual clips and reports after successf
 ## v0.16.41 — football-first diagnostic review
 
 Use `analyze VIDEO --output EXISTING --reclassify-only --football-review --qwen-audit-indices 1 16 29` or repeat `--football-range START END` (global seconds). Qwen3-VL-8B reviews overlapping 12-second full-field windows with 24 frames, using cached keeper boxes as optional hints. Four categories: A goal defense, B space defense, C distribution, D set pieces. No contact gate, no new YOLO, no reference labels, no clip or database changes. Raw proposals and timestamps in `debug/football_review/run_*/report.json`; overlapping proposals are not deduplicated and are not verified ground truth. Production pipeline unchanged pending evaluation.
+
+### v0.16.42 — P0: football-first quality comparison
+
+Repeat the four-category review on the **existing** analysis (no tracking,
+reclassification/export changes, new reference JSON or new match-wide scan).
+Use the same candidate numbers as the preceding review, or your own numbers:
+
+```powershell
+goalkeeper-highlights analyze "C:\videorohdaten\162_0913" --output "C:\videoanalyse\162_0913_v0.16.29" --reclassify-only --football-review --qwen-audit-indices 1 16 29 --football-variants all
+```
+
+The example is a test selection, not a match-specific recognition rule.
+Alternatively repeat `--football-range START END` in global seconds instead of
+candidate numbers. With no variant option the original v0.16.41 baseline is
+unchanged. Select any subset with `--football-variants baseline video highres evidence combined`.
+
+| Variant | Input | Comparison |
+| --- | --- | --- |
+| baseline | 24 marked full-field images, 12 s / 9 s stride, 768 tokens/image, NF4 | v0.16.41 |
+| video | Same source frames, native chronological video tensor | baseline |
+| dense-6 | 24 frames, 4 s windows / 2 s stride, native video | video; ~6.25 FPS on 25 FPS sources |
+| dense-12 | 24 frames, 2 s windows / 1 s stride, native video | dense-6; ~12.5 FPS on 25 FPS sources |
+| highres | Native video, 1536 instead of 768 spatial tokens/frame budget | video |
+| detail | Same high-resolution budget, full field plus native keeper crop in fixed side panel | highres |
+| evidence | Same video, stricter observable evidence prompt and distinct frame interval | video |
+| combined | Dense-6, high resolution, full field + keeper detail, evidence prompt | dense-6 |
+| bf16 | Baseline frames with native BF16 weights for the same Qwen3-VL-8B checkpoint | baseline |
+
+Dense windows overlap and cover each selected range, not just its trigger.
+Their shorter context is a tradeoff; the actual rate comes from distinct native
+frame indices, not interpolated frames. The whole-field pixels remain
+available in detail mode; a missing cached keeper box produces an explicitly
+unavailable panel, not a guessed crop. Upsampling cannot recover missing
+native detail. The 8B BF16 attempt runs last, with the quantized model released;
+it may exceed 16 GB VRAM even before inference. No automatic 4-bit/CPU fallback
+or lowered input resolution. A failed trial is recorded, never a negative.
+
+Read `debug/football_review/run_*/report.json`: raw proposals, sampled source
+indices/timestamps, actual processor grids/visual tokens, paired input hashes,
+load/errors, peak GPU allocation/reservation, and counts per variant and
+selection. Counts are window proposals, **not** distinct highlights or
+accuracy. The report remains a comparison, requiring visual inspection and
+later testing with other recordings; no production model is chosen
+automatically. Runtime increases with the dense windows.

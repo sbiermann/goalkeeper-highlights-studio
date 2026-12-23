@@ -163,7 +163,7 @@ def budgeted_images(images: list[Any], budget: int, patch: int, merge: int) -> l
     """
     from PIL import Image
 
-    if not 16 <= budget <= 1024 or min(patch, merge) <= 0:
+    if not 16 <= budget <= 2048 or min(patch, merge) <= 0:
         raise ValueError("Invalid audit image-token budget or patch geometry")
     factor = patch * merge
     prepared = []
