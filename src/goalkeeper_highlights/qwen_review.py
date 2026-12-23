@@ -65,6 +65,7 @@ def review_prompt(frame_count: int, reason: str | None = None) -> str:
         "Choose ONE evidence value: visible_contact (directly visible goalkeeper-ball contact), "
         "visible_corner (visible corner restart toward this keeper's goal), "
         "visible_no_contact (clear evidence the keeper did not touch the ball), or unknown (not enough evidence). "
+        "No contact does not imply the play is irrelevant; dangerous shots, goals and active missed saves are reviewed separately. "
         "For visible_contact choose category save, catch, punch, clearance, pass, goal_kick, throw, or dribble. "
         "For visible_corner choose corner_kick; for visible_no_contact choose none; for unknown choose unknown. "
         f"evidence_frames is an array of distinct integers 1 through {frame_count}, NOT times or video frame offsets; "

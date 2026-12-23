@@ -500,6 +500,7 @@ def classify(video, candidates: list[Candidate], config: dict, keeper_lookup=Non
             seen_responses.add(signature)
             candidate.score_breakdown["visual_repeated_response"] = float(repeated)
             candidate.score_breakdown["visual_validation_errors"] = data.get("validation_errors", [])
+            candidate.score_breakdown["visual_selected_evidence"] = data.copy()
             before = (candidate.accepted, candidate.category)
             apply_visual_decision(candidate, data, cfg, repeated=repeated)
             stats["qwen_reviews_completed"] += 1

@@ -7,6 +7,7 @@ from collections import Counter
 from pathlib import Path
 
 from .models import Candidate
+from . import __version__
 
 
 def _fmt(seconds: float) -> str:
@@ -148,6 +149,16 @@ def write_reports(output: Path, candidates: list[Candidate], timings: dict | Non
         clip_end_info = f'<span>Clip-Ende: {html.escape(c.clip_end_reason)}</span>'
         interaction_info = f'<span>Interaktions-Score: {_score(c.interaction_score)}</span>'
         
+        if c.score_breakdown.get("game_context_confirmed"):
+            categories = list(dict.fromkeys(e["category"] for e in c.score_breakdown["game_context_events"]))
+            linked = [e["category"] for e in c.score_breakdown.get("game_context_linked_keeper_actions", [])]
+            details = ", ".join(dict.fromkeys(categories + linked))
+            return (
+                f'<article class="{state}"><div><strong>{html.escape(c.category)}</strong><span>{_fmt(c.start)}–{_fmt(c.end)}</span></div>'
+                f'<div class="scores"><span>Spielsituation (unabhängige visuelle Prüfung)</span><span>Visuelle Konfidenz {_score(c.confidence)}</span></div>'
+                f'<p>{html.escape(details)}</p><p>{html.escape(c.description)}</p>'
+                f'<p>Ballkontakt nicht vorausgesetzt; Kontaktmetriken nicht gemessen.</p>{reason}{merge_info}{_video(c, output)}</article>'
+            )
         return (
             f'<article class="{state}"><div><strong>{html.escape(c.category or "Torwartaktion")}</strong><span>{_fmt(c.start)}–{_fmt(c.end)}</span></div>'
             f'<div class="scores"><span>{html.escape(c.keeper_label)}</span><span>Qualität {_score(c.quality_score)}</span><span>Event {_score(c.event_score)}</span><span>Schwelle {_score(c.acceptance_threshold)}</span><span>Identität {_score(c.identity_confidence)}</span><span>Ball {_score(c.ball_confidence)}</span></div>'
@@ -160,10 +171,11 @@ def write_reports(output: Path, candidates: list[Candidate], timings: dict | Non
     rejected_cards = "".join(card(c, True) for c in rejected) or "<p>Keine verworfenen Kandidaten.</p>"
     stats = "".join(f"<li><b>{html.escape(k)}</b><span>{v}</span></li>" for k, v in counts.items())
     reasons = "".join(f"<li><b>{html.escape(k)}</b><span>{v}</span></li>" for k, v in reject_counts.items())
-    avg_quality = sum(c.quality_score for c in accepted) / len(accepted) if accepted else 0.0
-    best = max((c.quality_score for c in accepted), default=0.0)
-    worst = min((c.quality_score for c in accepted), default=0.0)
-    avg_possession = sum(c.possession_duration for c in accepted) / len(accepted) if accepted else 0.0
+    contact_accepted = [c for c in accepted if not c.score_breakdown.get("game_context_confirmed")]
+    avg_quality = sum(c.quality_score for c in contact_accepted) / len(contact_accepted) if contact_accepted else 0.0
+    best = max((c.quality_score for c in contact_accepted), default=0.0)
+    worst = min((c.quality_score for c in contact_accepted), default=0.0)
+    avg_possession = sum(c.possession_duration for c in contact_accepted) / len(contact_accepted) if contact_accepted else 0.0
     timings = timings or {}
     perf = "".join([
         f'<li><b>Analyse</b><span>{_duration(timings.get("analysis_seconds"))}</span></li>',
@@ -173,6 +185,12 @@ def write_reports(output: Path, candidates: list[Candidate], timings: dict | Non
         f'<li><b>Clip-Modus</b><span>{html.escape(str(timings.get("clip_mode", "–")))}</span></li>',
         f'<li><b>Parallele Jobs</b><span>{html.escape(str(timings.get("parallel_jobs", "–")))}</span></li>',
     ])
+    context_status = timings.get("game_context_status", "disabled")
+    context_summary = ""
+    if context_status != "disabled":
+        context_summary = (f'<h2>Spielsituationen</h2><ul><li><b>Status</b><span>{html.escape(str(context_status))}</span></li>'
+                           f'<li><b>Highlights</b><span>{timings.get("game_context_highlights", 0)}</span></li></ul>'
+                           '<p><a href="analysis/game_context.json">Suchfenster und visuelle Belege</a></p>')
     keeper_detection = keeper_detection or {}
     keeper_summary = ""
     if keeper_detection:
@@ -180,6 +198,6 @@ def write_reports(output: Path, candidates: list[Candidate], timings: dict | Non
     document = f"""<!doctype html><html lang=de><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
 <title>Goalkeeper Highlights Report</title><style>
 body{{font-family:Inter,system-ui,sans-serif;margin:0;background:#0d1117;color:#e6edf3}}header{{padding:32px;background:linear-gradient(135deg,#13233a,#0d1117)}}main{{max-width:1200px;margin:auto;padding:24px}}h1{{margin:0 0 8px}}.grid{{display:grid;grid-template-columns:330px 1fr;gap:24px}}.panel,.event,.rejected-event{{background:#161b22;border:1px solid #30363d;border-radius:14px;padding:18px}}.rejected-event{{border-color:#7d3838}}ul{{padding:0;list-style:none}}li,.event>div,.rejected-event>div{{display:flex;justify-content:space-between;gap:16px;margin:10px 0}}.scores{{font-size:.88rem;color:#9fb3c8;flex-wrap:wrap;justify-content:flex-start!important}}.breakdown li{{border-bottom:1px solid #30363d;padding:5px}}details{{margin:12px 0}}video{{width:100%;border-radius:10px;margin-top:10px}}.events{{display:grid;gap:16px}}.reason{{color:#ff9b96}}.rejected-section{{margin-top:32px}}@media(max-width:850px){{.grid{{grid-template-columns:1fr}}}}
-</style></head><body><header><h1>Goalkeeper Highlights 0.13.19</h1><p>{len(accepted)} akzeptierte Szenen aus {len(candidates)} Kandidaten · Durchschnittsqualität {_score(avg_quality)}</p></header><main><div class=grid><aside class=panel><h2>Statistik</h2><ul>{stats}<li><b>Verworfen</b><span>{len(rejected)}</span></li><li><b>Ø Ballbesitz</b><span>{avg_possession:.2f}s</span></li><li><b>Beste Szene</b><span>{_score(best)}</span></li><li><b>Schwächste akzeptierte</b><span>{_score(worst)}</span></li></ul><h2>Ablehnungsgründe</h2><ul>{reasons or '<li><span>Keine</span></li>'}</ul>{keeper_summary}<h2>Performance</h2><ul>{perf}</ul></aside><section class=events>{cards}</section></div><section class=rejected-section><h2>Verworfene Kandidaten</h2><div class=events>{rejected_cards}</div></section></main></body></html>"""
+</style></head><body><header><h1>Goalkeeper Highlights {__version__}</h1><p>{len(accepted)} akzeptierte Szenen aus {len(candidates)} Kandidaten · Durchschnittsqualität der Kontaktaktionen {_score(avg_quality) if contact_accepted else "–"}</p></header><main><div class=grid><aside class=panel><h2>Statistik</h2><ul>{stats}<li><b>Verworfen</b><span>{len(rejected)}</span></li><li><b>Ø Ballbesitz</b><span>{avg_possession:.2f}s</span></li><li><b>Beste Szene</b><span>{_score(best)}</span></li><li><b>Schwächste akzeptierte</b><span>{_score(worst)}</span></li></ul><h2>Ablehnungsgründe</h2><ul>{reasons or '<li><span>Keine</span></li>'}</ul>{keeper_summary}{context_summary}<h2>Performance</h2><ul>{perf}</ul></aside><section class=events>{cards}</section></div><section class=rejected-section><h2>Verworfene Kandidaten</h2><div class=events>{rejected_cards}</div></section></main></body></html>"""
     (output / "report.html").write_text(document, encoding="utf-8")
     _write_analysis(output, candidates, timings, keeper_detection)

@@ -349,6 +349,33 @@ qwen:
   precision: auto
   structured_output: true
   max_new_tokens: 220
+  # Independent full-field visual pass, active with --qwen.
+  game_context:
+    enabled: true
+    model: qwen3-8b
+    window_seconds: 8.0
+    stride_seconds: 6.0
+    frame_count: 16
+    verification_frame_count: 24
+    minimum_confidence: 0.65
+    event_time_tolerance_seconds: 1.5
+    related_action_gap_seconds: 1.0
+    categories:
+      - goal_conceded
+      - corner_kick
+      - shot_off_target
+      - dangerous_cross
+      - sweep_or_one_on_one
+      - failed_save_attempt
+      # - defending_free_kick
+    context_seconds:
+      goal_conceded: {pre: 10.0, post: 8.0}
+      corner_kick: {pre: 10.0, post: 10.0}
+      shot_off_target: {pre: 7.0, post: 5.0}
+      dangerous_cross: {pre: 8.0, post: 7.0}
+      sweep_or_one_on_one: {pre: 6.0, post: 5.0}
+      failed_save_attempt: {pre: 7.0, post: 6.0}
+      defending_free_kick: {pre: 10.0, post: 8.0}
   routing:
     enabled: true
     high_threshold: 0.85

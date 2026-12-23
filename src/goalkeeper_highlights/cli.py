@@ -147,6 +147,14 @@ class TerminalProgress:
         elif message.startswith("Qwen "):
             phase = "Qwen"
             details.append(message[5:])
+        elif message.startswith("Spielsituationen "):
+            phase = "Spielszenen"
+            match = re.match(r"Spielsituationen (\d+)% \| (.*)", message)
+            if match:
+                percent = max(0, min(100, int(match.group(1))))
+                filled = int(round(self.width * percent / 100))
+                bar = "█" * filled + "░" * (self.width - filled)
+                details.append(match.group(2))
         elif message.startswith("Klassifiziere"):
             phase = "Auswahl"
         elif message.startswith("Fertig"):
@@ -245,6 +253,17 @@ def _print_summary(summary: dict[str, object]) -> None:
     if summary.get("qwen_review_errors"):
         print(f"  Prüfungsfehler:      {summary['qwen_review_errors']} (siehe Diagnose)")
 
+
+    if "game_context_status" in summary:
+        print("\nTorwartrelevante Spielsituationen")
+        print(f"  Status:              {summary['game_context_status']}")
+        if summary["game_context_status"] != "disabled":
+            print(f"  Suchfenster:         {summary.get('game_context_windows_total', 0)}")
+            print(f"  Highlights:          {summary.get('game_context_highlights', 0)}")
+            print(f"  Zusammengeführt:     {summary.get('game_context_merged_candidates', 0)}")
+            print(f"  Irrelevant verworfen: {len(summary.get('game_context_irrelevant_candidates_rejected', []))}")
+            print(f"  Fensterstatus:       {summary.get('game_context_window_status_counts', {})}")
+            print(f"  Diagnose:            {Path(summary['output']) / 'analysis' / 'game_context.json'}")
 
     print("\nLeistung")
     print(f"  Analysezeit:         {_format_duration(float(summary['analysis_seconds']))}")

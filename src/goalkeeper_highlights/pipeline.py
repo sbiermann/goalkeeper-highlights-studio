@@ -14,6 +14,7 @@ from .action_localization import ActionEvidence, plan_action_clips
 from .classification import QwenLoadError, classify, refine_compact_windows
 from .detection import clamp_clip_windows_to_sources, detect
 from .diagnostics import create_debug_package
+from .game_context import discover_game_context, merge_game_context
 from .profiling import PerformanceProfiler
 from .reporting import write_reports
 from .store import AnalysisStore
@@ -54,6 +55,10 @@ def run(
 
     runtime_cfg = config.get("runtime", {})
     benchmark_mode = bool(runtime_cfg.get("benchmark_mode", False))
+    context_cfg = config.get("qwen", {}).get("game_context", {})
+    context_enabled = bool(config.get("qwen", {}).get("enabled", False) and
+                           context_cfg.get("enabled", True) and not benchmark_mode)
+    refresh_cached_exports = False
     store = AnalysisStore(output / "analysis.sqlite3")
     profiling_cfg = config.get("profiling", {})
     profiler = PerformanceProfiler(
@@ -108,6 +113,17 @@ def run(
                 store.set_state("preclassification_candidates", snapshot)
             candidates = [Candidate(**item) for item in snapshot]
         elif candidates:
+            # Context candidates are postclassification results, not detection
+            # candidates. Resume from the original input to avoid stale/duplicate
+            # context decisions and stale clips if a new review changes boundaries.
+            if context_enabled or (output / "analysis" / "game_context.json").is_file() or any(
+                    c.score_breakdown.get("game_context_confirmed") or c.score_breakdown.get("game_context_negative_confirmed")
+                    for c in candidates):
+                snapshot = store.get_state("preclassification_candidates")
+                if snapshot is None:
+                    raise ValueError("No preclassification snapshot; run full analysis once")
+                candidates = [Candidate(**item) for item in snapshot]
+                refresh_cached_exports = True
             if verbose:
                 print(f"Resume: using {len(candidates)} cached candidates.")
         else:
@@ -143,7 +159,7 @@ def run(
                 keeper_lookup=store.keeper_box_at,
                 ball_lookup=lambda timestamp: store.ball_box_at(timestamp, minimum_confidence=float(config['keeper'].get('minimum_ball_confidence', .15))),
                 debug_dir=visual_debug if config.get("diagnostics", {}).get("enabled", True) else None,
-                progress_callback=(lambda i, n, msg: progress_callback(0.96 + 0.02*i/max(1,n), f"Qwen {i}/{n}: {msg}")) if progress_callback else None,
+                progress_callback=(lambda i, n, msg: progress_callback(0.96 + (0.01 if context_enabled else 0.02)*i/max(1,n), f"Qwen {i}/{n}: {msg}")) if progress_callback else None,
             )
         except QwenLoadError as exc:
             # Detection and its preclassification snapshot are already durable.
@@ -163,13 +179,37 @@ def run(
             qwen_report.write_text(json.dumps(classification_stats["qwen_load"], indent=2, ensure_ascii=False), encoding="utf-8")
         timings["classification_seconds"] = time.perf_counter() - classification_started
         timings.update(classification_stats)
-        
+
+        # The independent visual pass uses the complete source timeline rather
+        # than existing candidates or a detector/keeper-contact trigger. The
+        # contact model has already been released before loading this model.
+        context_candidates = []
+        context_report = output / "analysis" / "game_context.json"
+        if context_enabled:
+            context_candidates, context_stats = discover_game_context(
+                analysis_video, duration, context_cfg, store.keeper_box_at, context_report,
+                progress=(lambda i, n, msg: progress_callback(
+                    0.97+0.01*i/max(1,n), f"Spielsituationen {i/max(1,n):.0%} | {msg.removeprefix('Spielsituationen ')}")) if progress_callback else None,
+                contact_candidates=candidates,
+            )
+            timings.update(context_stats)
+        else:
+            context_report.unlink(missing_ok=True)
+            timings["game_context_status"] = "disabled"
+
         planning_started = time.perf_counter()
         clips_cfg = config["clips"]
         refine_compact_windows(candidates, clips_cfg)
         localization_cfg = clips_cfg.get('action_localization', {})
         if localization_cfg.get('enabled', True):
             plan_action_clips(candidates, ActionEvidence(store.recovery_observations(), localization_cfg), source_manifest, duration, localization_cfg)
+        # Context clips have their own action boundaries and longer category
+        # margins. Merge only AFTER contact-specific localization/compaction.
+        merge_game_context(candidates, context_candidates, source_manifest, duration, context_cfg)
+        timings["game_context_merged_candidates"] = sum(
+            c.continuation_absorb_reason == "related_game_context_action" for c in candidates)
+        timings["game_context_highlights"] = sum(
+            c.accepted and bool(c.score_breakdown.get("game_context_confirmed")) for c in candidates)
         clamp_clip_windows_to_sources(candidates, source_manifest, clips_cfg)
         for candidate in candidates:
             enforce_export_window(candidate, source_manifest, duration, bool(clips_cfg.get('allow_cross_source_clips', False)))
@@ -189,7 +229,7 @@ def run(
         rejected_dir = output / "rejected"
         export_rejected = bool(config.get("runtime", {}).get("export_rejected", True)) and not benchmark_mode
 
-        if reclassify or retrack:
+        if reclassify or retrack or refresh_cached_exports:
             for directory in (clips_dir, rejected_dir):
                 if directory.exists():
                     shutil.rmtree(directory)
@@ -242,6 +282,7 @@ def run(
             )
         timings["concat_seconds"] = time.perf_counter() - concat_started
         timings["accepted"] = len(accepted)
+        timings["postclassification_candidates"] = len(candidates)
         timings["rejected"] = len(candidates) - len(accepted)
         
         # Routing stats

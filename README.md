@@ -415,3 +415,17 @@ For a smaller first comparison, add `--vlm-models qwen25-3b qwen3-4b qwen3-8b`. 
 ## 0.16.39 — Diagnostic YOLO precision warning fix
 
 - The tiled ball detector reuses the established Ultralytics precision compatibility helper: explicit FP32 via `quantize=32` when supported, otherwise legacy `half=False`. Avoid deprecated arguments on every image tile; retain actual precision, tile sizes, confidence, tracking and classification. Do not globally suppress warnings. A running comparison can finish unchanged; the fix takes effect on the next launch.
+
+## 0.16.40 — P0: torwartrelevante Spielsituationen ohne Ballkontakt
+
+With `--qwen`, the application now uses two independent paths: existing goalkeeper contact/interaction detection and a complete source-wide visual game-context search. The latter discovers opponent corners, conceded goals, shots off target, dangerous crosses, active sweeping/angle closing and unsuccessful save attempts even if tracking found no ball near the keeper. Threatening free kicks can also be enabled in `qwen.game_context.categories`.
+
+The new path uses the existing local Qwen3-VL-8B NF4 profile by default (not a change to the contact model). Overlapping 8-second full-field windows with 6-second stride are sampled at 16 frames; prospective events require a separately sampled confirming review, normally native video at 24 frames, compatible category and actual event time. The selected goalkeeper and defended goal must be attributable; missing or conflicting evidence stays unknown. Ordinary play is not an event; visual no-contact plus independently confirmed ordinary play covering an entire existing candidate can reject it. This is not a requirement for goalkeeper-ball contact. The two paths fuse overlapping action cores after contact-specific clip planning while preserving the longer event-specific context for corners and goals, the underlying labels, and source boundaries.
+
+For an existing analysis, including previously uncovered time spans (no YOLO retracking or new reference JSON):
+
+```powershell
+goalkeeper-highlights analyze "C:\videorohdaten\match" --output "C:\videoanalyse\existing" --reclassify-only --qwen
+```
+
+Unlike `--vlm-compare`, this updates the actual clips and reports after successful classification. For fresh matches use the same command without `--reclassify-only` and a new output directory. Set `qwen.game_context.enabled: false` in a config override to disable only the additional scan. `--no-qwen` disables both visual paths. The detailed, compact report is `analysis/game_context.json`, with per-window status, source-frame mapping, raw responses, verification and processor metadata. It is included in diagnostic ZIPs. Full-timeline review can take substantially longer than the old candidate-only analysis; CUDA model loading and real recognition quality on independent matches remain to be verified.
