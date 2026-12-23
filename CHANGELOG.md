@@ -811,3 +811,12 @@ Use `analyze VIDEO --output EXISTING --reclassify-only --football-review --qwen-
   proposals, phase history and Qwen comparisons separately.
 - Cache complete native measurements by source, model and frame schedule.
   Add optional annotated MP4 diagnostics and explicit cache refresh.
+
+## 0.16.45 – Four football categories
+
+- Establish A/B/C/D as permanent product requirements in AGENTS.md.
+- Add per-source interactive pitch calibration, full cached source scans,
+  background, player-lock and perspective filters with separate restart evidence.
+- Add multi-label action proposals, category-specific context, heuristic
+  preservation, optional FFmpeg review clips, diagnostic overlays and
+  comparisons across the entire original snapshot. Production export unchanged.

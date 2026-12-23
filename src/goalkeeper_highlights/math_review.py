@@ -349,8 +349,14 @@ def _qwen_comparison(report: dict, index: int, start: float,end: float, source: 
 def math_review(output: Path, *, indices: list[int] | None = None,
                 qwen_report: Path | None = None, source: Path | None = None,
                 ball_model: str = "yolo11s.pt", full_timeline: bool = False, diagnostic_video: bool = False,
-                refresh_cache: bool = False, progress=None) -> dict:
+                refresh_cache: bool = False, four_categories: bool = False, calibrate: bool = False,
+                review_clips: bool = False, progress=None) -> dict:
     """Compare frozen heuristic candidates, improved geometry and existing visual results."""
+    four_categories = four_categories or calibrate
+    if review_clips and not four_categories:
+        raise ValueError("--review-clips requires --four-categories")
+    if (calibrate or review_clips) and source is None:
+        raise ValueError("Calibration and clip export require --source")
     if (diagnostic_video or refresh_cache) and source is None:
         raise ValueError("Diagnostic video and cache refresh require --source")
     database = output/"analysis.sqlite3"
@@ -371,11 +377,11 @@ def math_review(output: Path, *, indices: list[int] | None = None,
     rules = MotionRules()
     try:
         snapshot = store.get_state("preclassification_candidates")
-        if not store.get_state("detection_complete",False) or not snapshot:
+        if not store.get_state("detection_complete",False) or snapshot is None or (not snapshot and not four_categories):
             raise ValueError("Complete preclassification snapshot required")
         if indices is None:
             indices = list(range(1,len(snapshot)+1))
-        if not indices or len(set(indices))!=len(indices) or any(not 1<=i<=len(snapshot) for i in indices):
+        if (not indices and (snapshot or not four_categories)) or len(set(indices))!=len(indices) or any(not 1<=i<=len(snapshot) for i in indices):
             raise ValueError("Indices must be distinct 1-based preclassification candidate numbers")
         if source is not None:
             from .sources import prepare_source_timeline
@@ -385,6 +391,10 @@ def math_review(output: Path, *, indices: list[int] | None = None,
             if native_manifest.as_dict()!=payload:
                 raise ValueError("Original source timeline differs from cached analysis")
             detector = TiledBallDetector(ball_model)
+        if four_categories:
+            from . import football_math as football
+            from .pitch import calibration
+            pitches = calibration(output,payload,store,calibrate)
         parent = output/"debug"/"math_review"
         parent.mkdir(parents=True,exist_ok=True)
         root = Path(mkdtemp(prefix="run_",dir=parent))
@@ -450,11 +460,18 @@ def math_review(output: Path, *, indices: list[int] | None = None,
                         base[x.timestamp].append(x)
                     fused.extend(x for x in extra if not any(iou(x.box,y.box)>=.5 for y in base[x.timestamp]))
                     scene["global_native"] = global_motion(fused,observations,shifts,scene["math"],native_rules)
+                    overlay = {}
+                    if four_categories:
+                        pitch = pitches[item.path]
+                        analysis = football.detect(fused,observations,shifts,scene["math"],native_rules,
+                                                   football.frames(store,start,end),pitch)
+                        scene["football_native"] = analysis
+                        overlay = {"pitch":pitch,"football":analysis}
                     if diagnostic_video:
                         from .math_native import render
                         clip = root/f"trajectory_{index:03d}.mp4"
                         try:
-                            render(clip,item,times,fused,scene["global_native"],store)
+                            render(clip,item,times,fused,scene["global_native"],store,**overlay)
                             scene["diagnostic_video"] = str(clip)
                         except Exception as exc:
                             clip.unlink(missing_ok=True)
@@ -470,6 +487,42 @@ def math_review(output: Path, *, indices: list[int] | None = None,
                 "preserved":len(motion["preserved_original_actions"]),
                 "qwen_windows":{k:v["counts"] for k,v in scene.get("qwen",{}).items()}}
             report["scenes"].append(scene)
+        if four_categories:
+            from .video import cut_virtual_clip
+            sources = []
+            for item in manifest.files:
+                lo,hi = item.global_start_seconds,item.global_end_seconds
+                if progress:
+                    progress(1.,f"A/B/C/D: {item.name}")
+                observed = cached_observations(store,lo,hi,rules.confidence)
+                scan = football.detect(observed,observed,{},{"actions":[]},rules,
+                                       football.frames(store,lo,hi),pitches[item.path])
+                events = [dict(e,origin="cached") for e in scan["events"]]
+                for scene in report["scenes"]:
+                    if scene["source"]==item.path and "football_native" in scene:
+                        events.extend(dict(e,origin="native") for e in scene["football_native"]["events"])
+                proposals = football.plan(events,snapshot,lo,hi)
+                scan["events"] = sorted(events,key=lambda e:e["start"])
+                sources.append(dict(source=item.path,start=lo,end=hi,**scan,proposals=proposals))
+                if review_clips:
+                    for j,g in enumerate(proposals,1):
+                        tags = "-".join(g["categories"]) or "heuristic"
+                        target = root/"review_clips"/f"{len(sources):02d}_{j:03d}_{tags}.mp4"
+                        try:
+                            target.parent.mkdir(exist_ok=True)
+                            cut_virtual_clip("ffmpeg",native_manifest,target,g["clip_start"],g["clip_end"],{"mode":"accurate","encoder":"libx264"})
+                            g["clip"] = str(target)
+                        except Exception as exc:
+                            target.unlink(missing_ok=True)
+                            g["clip_error"] = str(exc)
+                            report["status"] = "completed_with_errors"
+            report["football"] = {"categories":football.CATEGORIES,"sources":sources,
+                "counts":{k:sum(k in g["categories"] for src in sources for g in src["proposals"])
+                          for k in football.CATEGORIES},
+                "comparison":football.compare(snapshot,sources,report["scenes"]),
+                "calibration":json.loads((output/"pitch_calibration.json").read_text(encoding="utf-8"))["profiles"],
+                "note":"Full cache plus selected native windows. Proposals require review. "
+                       "Heuristic-only clips remain unclassified. Missing Qwen comparisons are null."}
         if full_timeline:
             report["timeline"] = []
             for item in manifest.files:

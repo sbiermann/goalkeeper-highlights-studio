@@ -77,6 +77,9 @@ def parser() -> argparse.ArgumentParser:
     math_review.add_argument("video", type=Path, metavar="ANALYSIS_DIR")
     math_review.add_argument("--indices", nargs="+", type=int, help="1-based snapshot candidates; defaults to Qwen report selection or all candidates")
     math_review.add_argument("--qwen-report", type=Path, help="Existing football-review report.json; no model inference")
+    math_review.add_argument("--four-categories", action="store_true", help="Scan every cached source for A/B/C/D using saved pitch calibration")
+    math_review.add_argument("--calibrate", action="store_true", help="Mark zones per camera and run --four-categories (requires --source)")
+    math_review.add_argument("--review-clips", action="store_true", help="Export separate proposed clips (requires --four-categories and --source)")
     math_review.add_argument("--diagnostic-video", action="store_true", help="Render selected trajectory overlays (requires --source)")
     math_review.add_argument("--refresh-cache", action="store_true", help="Repeat the selected native scans (requires --source)")
     math_review.add_argument("--full-timeline", action="store_true", help="Also search the entire cached timeline independently of existing candidates")
@@ -324,6 +327,8 @@ def main() -> int:
             report = math_review(video, indices=args.indices, qwen_report=args.qwen_report,
                                  source=args.source, ball_model=args.ball_model or "yolo11s.pt", full_timeline=args.full_timeline,
                                  diagnostic_video=args.diagnostic_video, refresh_cache=args.refresh_cache,
+                                 four_categories=args.four_categories, calibrate=args.calibrate,
+                                 review_clips=args.review_clips,
                                  progress=progress.update)
         except Exception as exc:
             print(f"\nFEHLER: {exc}", file=sys.stderr)
@@ -348,6 +353,8 @@ def main() -> int:
                   f"Cache-Treffer={scene.get('native_search',{}).get('cache_hit',False)}")
             if "video_error" in scene:
                 print(f"       Video: {scene['video_error']}",file=sys.stderr)
+        if "football" in report:
+            print("A/B/C/D – Vorschläge je Kategorie:",report["football"]["counts"])
         print(f"Mathematik-Report: {report['report']}")
         return int(report["status"]!="completed")
     if args.command == "debug-export":

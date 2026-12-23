@@ -144,7 +144,7 @@ def measurements(output, manifest, candidate, store, detector, times, refresh, p
     return values, diag, shifts
 
 
-def render(path: Path, source, times, values, result, store) -> None:
+def render(path: Path, source, times, values, result, store, *, pitch=None, football=None) -> None:
     """Silent MP4 at source FPS. Overlays only on time-aligned decoded frames."""
     from bisect import bisect_left
 
@@ -154,6 +154,11 @@ def render(path: Path, source, times, values, result, store) -> None:
     by_time = defaultdict(list)
     for x in values:
         by_time[x.timestamp].append(x)
+    reasons = defaultdict(list)
+    if football:
+        result=football["motion"]
+        for row in football["filter"]["discarded"]:
+            reasons[row["time"]].append(row)
     chosen = {row["time"]: row for row in result["path"]}
     trail = deque()
     try:
@@ -176,6 +181,15 @@ def render(path: Path, source, times, values, result, store) -> None:
                     raise RuntimeError("Cannot create diagnostic MP4")
             i = bisect_left(times, t)
             stamp = min(times[max(0, i - 1) : i + 1], key=lambda v: abs(v - t))
+            if pitch is not None:
+                pitch.draw(frame)
+                kinds = sorted({e["category"]+" "+e["kind"] for e in football["events"]
+                                if e["start"]-.4<=t<=e["end"]+.6})
+                cv2.putText(frame," | ".join(kinds) or "A/B/C/D: ?",(12,60),
+                            cv2.FONT_HERSHEY_SIMPLEX,.7,(0,220,255),2)
+                for r in reasons[stamp]:
+                    cv2.putText(frame,r["reason"],tuple(map(round,r["center"])),
+                                cv2.FONT_HERSHEY_SIMPLEX,.42,(0,150,255),1)
             label = "unobserved"
             if abs(stamp - t) <= min(0.025, 0.51 / fps):
                 keeper, _ = people_at(store, stamp)

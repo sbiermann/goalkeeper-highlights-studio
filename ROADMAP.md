@@ -317,3 +317,11 @@ Use `analyze VIDEO --output EXISTING --reclassify-only --football-review --qwen-
 - [x] Diagnostic MP4, reusable measurement cache and per-scene comparisons.
 - [ ] Verify on the original Windows/CUDA recordings. Review ball identity,
   possession and release against the video before production use.
+
+## 0.16.45 – Football categories
+
+- [x] Calibrated source-wide A/B/C/D proposal review, fallback, multi-label
+  clip planning, isolated export and diagnostics.
+- [ ] Validate shot outcomes, set pieces, keeper involvement and cut timing
+  against manually reviewed matches before changing production defaults.
+- [ ] Assess depth ambiguity, player team attribution, and off-screen restarts.

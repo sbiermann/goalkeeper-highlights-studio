@@ -3,6 +3,31 @@
 ## Project goal
 Goalkeeper Highlights Studio analyzes football video from a fixed camera behind a goal and creates local goalkeeper highlight clips.
 
+## Central product requirement — the four football highlight categories
+
+Every change to detection, review, classification, clip planning and evaluation
+must preserve the following four kinds of play at the selected keeper's goal.
+They define what belongs in a match highlight video, independent of the model.
+
+- **A – Torverteidigung**: Schüsse aufs Tor, Paraden, Gegentore (auch ohne
+  Ballberührung), Pfosten- und Lattentreffer sowie Schüsse neben das Tor.
+- **B – Raumverteidigung**: Flanken, Herauslaufen und Winkelverkürzen,
+  Abfangen von Pässen und 1-gegen-1-Situationen.
+- **C – Spielaufbau**: Abstöße, Abschläge, Abwürfe, Pässe,
+  Rückpassverarbeitung und Dribblings. Keep the whole sequence from
+  incoming pass through control and release with enough follow-through.
+- **D – Standardsituationen**: gegnerische Eckbälle, gefährliche Freistöße
+  und Elfmeter. Include setup and outcome, even without keeper contact.
+
+Search all sources for each category independently of contact candidates.
+Do not require a touch, proximity or a positive AI vote for an otherwise
+supported event. Ordinary play far from the keeper alone is insufficient.
+Retain all applicable labels in a connected sequence (e.g. D → B → A).
+Do not conflate uncertain tracking with a negative decision, or projected
+2D overlap with a proven goal, save or touch. Evaluate coverage and timing
+per category on independent games. Never encode a specific game, scene
+number, timestamp or reference label as a recognition rule.
+
 ## Supported environment
 - Windows 11 is the primary platform.
 - Python 3.12, NVIDIA CUDA when available, FFmpeg and FFprobe.
@@ -477,3 +502,11 @@ comparators and original-only proposals. Never turn extrapolated states into
 observations or overlapping Qwen proposals into accuracy. Invalidate the
 measurement cache when changing detector, alignment or camera settings.
 Only reuse complete scans and rejoin current keeper data on replay.
+
+## 0.16.45 – Calibrated mathematical review
+
+Keep the central A/B/C/D requirements above independent of version notes.
+The optional review scans the entire source cache even with zero initial
+candidates. Treat all geometric subtypes as hypotheses. Check resting balls
+before background suppression. Preserve existing exports and place proposed
+clips in the run-specific review folder.

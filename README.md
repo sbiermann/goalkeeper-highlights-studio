@@ -532,3 +532,70 @@ werden gekennzeichnet und zählen nicht als beobachtete Kontrolle.
 `unknown` lässt die Szene offen. Die Schätzung kompensiert Translation,
 keinen Zoom oder Kameraschnitt. Es gibt keine automatische Änderung der
 Produktionsclips oder Entscheidung über Ecken und Tore ohne Kontakt.
+
+## 0.16.45 – Torverteidigung, Raumverteidigung, Spielaufbau und Standards
+
+Der optionale Testlauf durchsucht den vollständigen Trackingcache jeder Quelle.
+Die bisherigen Kandidaten begrenzen nur die zusätzliche hochauflösende
+Ballsuche und die Diagnosevideos. Die vier Kategorien können sich überlappen.
+
+```powershell
+$out = "C:\videoanalyse\MEIN_SPIEL"
+$src = "C:\videorohdaten\MEIN_SPIEL"
+goalkeeper-highlights math-review $out --source $src --calibrate --indices 1 16 29 --diagnostic-video --review-clips
+```
+
+Die Nummern sind Beispiele. Ohne Auswahl (oder vorgegebenen Qwen-Bericht)
+werden mit `--source` alle bisherigen Kandidaten nativ geprüft. Für einen
+schnellen Vergleich mit früheren Ergebnissen ergänze
+`--qwen-report "PFAD_ZU_FOOTBALL_REVIEW\report.json"`. Nur passende
+Kandidatenfenster werden verglichen. Es wird kein Qwen-Modell geladen.
+
+### Kamera einrichten
+
+`--calibrate` startet die vier Kategorien und zeigt das erste Bild je Datei.
+Markiere zuerst das Tor, dann den Strafraum und zuletzt den Torraum.
+Für jede Fläche im Bild unten links → unten rechts → oben rechts → oben links
+anklicken. Beim Tor unten an den Pfosten beginnen. Bei den Bodenflächen
+liegen die unteren Punkte auf der Torlinie. Bei abgeschnittenen Grenzen ist
+nur eine Annäherung an die sichtbare Fläche möglich. Anschließend den
+Elfmeterpunkt und die beiden Eckbereiche markieren. Nicht sichtbare Ecken
+jeweils mit S überspringen. Dafür ist dann keine direkte Eckenerkennung möglich.
+Z nimmt einen Punkt zurück, R beginnt neu, K übernimmt die vorige Kamera,
+Enter bestätigt, Esc bricht ab. Die Punkte gelten für eine feste Kamera
+je Datei. Bei Änderungen erneut kalibrieren.
+
+Die Kalibrierung liegt in `pitch_calibration.json` im Analyseordner.
+Für spätere Durchläufe `--calibrate` durch `--four-categories` ersetzen.
+Ein reiner Cache-Test aller Quellen ohne YOLO, Videoausgabe und Qwen läuft mit
+
+```powershell
+goalkeeper-highlights math-review $out --four-categories
+```
+
+### Ergebnis prüfen
+
+In `debug/math_review/run_*/report.json` enthält `football.sources` die
+Messungen und Vorschläge je Datei. `football.comparison` umfasst alle
+bisherigen Kandidaten, fehlende Qwen-Werte sind null. `football.counts`
+zählt Schnittvorschläge pro Kategorie, keine bestätigten Treffer.
+Die bisherige Heuristik bleibt bei fehlenden Belegen als Rückfall erhalten.
+`--review-clips` erzeugt eigene H.264-Clips in `review_clips` einschließlich
+der noch unbestätigten Vorschläge. `--diagnostic-video` zeigt kalibrierte
+Zonen, zeitliche Kategorien und Filtergründe. Beide Optionen benötigen
+`--source`. Bestehende Produktionsclips und Entscheidungen bleiben erhalten.
+
+- A sucht schnelle, zum Tor gerichtete Bahnen, mögliche Paraden, Fehlschüsse,
+  Aluminiumtreffer und mögliche Torlinienüberquerungen. Die Projektion im
+  Einzelkamerabild beweist kein Tor.
+- B sucht seitliche Hereingaben, Vorstöße und Aktionen unter Gegnerdruck.
+  Die Rollen anderer Spieler bleiben ohne Mannschaftszuordnung unsicher.
+- C sucht Ballannahme, Ballführung und Abgabe. Die Unterscheidung zwischen
+  Abwurf, Pass, Abschlag und Abstoß beruht auf Höhen- und Bewegungsindizien.
+- D wertet ruhende Bälle vor dem Hintergrundfilter, Aufstellung und Ausführung
+  aus. Fehlende Ballmessungen können Standards verdecken. Eine
+  Torwartberührung ist keine Voraussetzung.
+
+Die Geometrie ist eine Bildnäherung. Kamerabewegungen, unsichtbare Linien
+und fehlende Ballspuren begrenzen die Aussagekraft. Die Position eines
+ruhenden Balls oder einer Person allein reicht für keine Standardentscheidung.
