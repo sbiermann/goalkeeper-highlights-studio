@@ -45,6 +45,8 @@ def parser() -> argparse.ArgumentParser:
     analyze.add_argument("--qwen-reference-labels", type=Path, help="Confirmed labels for identical snapshot candidates in Qwen evidence audit")
     analyze.add_argument("--qwen-evidence-audit", action="store_true", help="Isolated P0 ball-track, ROI, resolution and two-stage evidence experiment")
     analyze.add_argument("--qwen-audit-indices", nargs="+", type=int, help="1-based preclassification candidate numbers for either Qwen audit; default: three distributed visual-review candidates")
+    analyze.add_argument("--football-review", action="store_true", help="Read-only four-category football review of cached candidates or time ranges")
+    analyze.add_argument("--football-range", nargs=2, type=float, action="append", metavar=("START","END"), help="Global seconds; repeat for multiple ranges")
     analyze.add_argument("--vlm-compare", action="store_true", help="Compare local vision-language checkpoints on identical cached-source frames and native video input")
     analyze.add_argument("--vlm-frame-count", type=int, choices=[8,12,16], help="Frames per uniform comparison sequence (default: 12)")
     analyze.add_argument("--vlm-ball-model", help="Optional local football-trained YOLO weights for native tiled diagnostic ball search")
@@ -373,6 +375,25 @@ def main() -> int:
             if isinstance(diff, dict):
                 print(f"  Diff zur Baseline: {diff.get('improvement_percent', 0.0):.2f}%")
         else:
+            if args.football_range and not args.football_review:
+                raise ValueError("--football-range requires --football-review")
+            if args.football_review:
+                if (not args.reclassify_only or args.overwrite or args.retrack_only or args.rebuild_highlights_only
+                        or args.duration is not None or args.only_last_source or args.qwen is False
+                        or args.qwen_compare or args.qwen_input_audit or args.qwen_evidence_audit or args.vlm_compare
+                        or args.qwen_confirmed_actions or args.qwen_reference_labels or args.reassociate_persons
+                        or args.qwen_precision is not None or args.qwen_structured_output is not None
+                        or args.vlm_models or args.vlm_frame_count is not None or args.vlm_ball_model):
+                    raise ValueError("--football-review requires isolated --reclassify-only")
+                from .football_review import football_review
+                progress = TerminalProgress()
+                try:
+                    report = football_review(video, output, cfg, indices=args.qwen_audit_indices,
+                        ranges=args.football_range, ffmpeg=args.ffmpeg, ffprobe=args.ffprobe, progress=progress.update)
+                finally:
+                    progress.close()
+                print(f"Football review: {report['status']} — {report['report']}")
+                return int(report["status"] != "completed")
             if sum((args.qwen_input_audit,args.qwen_evidence_audit,args.vlm_compare))>1:
                 raise ValueError("Choose only one visual audit")
             if (args.vlm_models or args.vlm_frame_count is not None or args.vlm_ball_model) and not args.vlm_compare:

@@ -429,3 +429,8 @@ goalkeeper-highlights analyze "C:\videorohdaten\match" --output "C:\videoanalyse
 ```
 
 Unlike `--vlm-compare`, this updates the actual clips and reports after successful classification. For fresh matches use the same command without `--reclassify-only` and a new output directory. Set `qwen.game_context.enabled: false` in a config override to disable only the additional scan. `--no-qwen` disables both visual paths. The detailed, compact report is `analysis/game_context.json`, with per-window status, source-frame mapping, raw responses, verification and processor metadata. It is included in diagnostic ZIPs. Full-timeline review can take substantially longer than the old candidate-only analysis; CUDA model loading and real recognition quality on independent matches remain to be verified.
+
+
+## v0.16.41 — football-first diagnostic review
+
+Use `analyze VIDEO --output EXISTING --reclassify-only --football-review --qwen-audit-indices 1 16 29` or repeat `--football-range START END` (global seconds). Qwen3-VL-8B reviews overlapping 12-second full-field windows with 24 frames, using cached keeper boxes as optional hints. Four categories: A goal defense, B space defense, C distribution, D set pieces. No contact gate, no new YOLO, no reference labels, no clip or database changes. Raw proposals and timestamps in `debug/football_review/run_*/report.json`; overlapping proposals are not deduplicated and are not verified ground truth. Production pipeline unchanged pending evaluation.
