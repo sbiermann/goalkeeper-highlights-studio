@@ -843,3 +843,10 @@ Use `analyze VIDEO --output EXISTING --reclassify-only --football-review --qwen-
   and release. Separate lateral delivery, possible clearance and later catch.
 - Reject partial torso locks in mixed tracks. Add per-category diagnostics
   for cached and enhanced windows without changing Qwen or production export.
+
+## 0.16.50 – Optional action review
+
+- Recheck heuristic picks and live play, assess keeper releases and set pieces,
+  and infer possible corners from wide entries into crowded areas.
+- Split unrelated actions, connect follow-up play and trim overlapping context.
+  Keep uncertain clips separate and retain the original plan for comparison.

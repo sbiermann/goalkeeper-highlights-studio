@@ -350,9 +350,9 @@ def math_review(output: Path, *, indices: list[int] | None = None,
                 qwen_report: Path | None = None, source: Path | None = None,
                 ball_model: str = "yolo11s.pt", full_timeline: bool = False, diagnostic_video: bool = False,
                 refresh_cache: bool = False, four_categories: bool = False, calibrate: bool = False,
-                review_clips: bool = False, progress=None) -> dict:
+                review_clips: bool = False, action_review: bool = False, progress=None) -> dict:
     """Compare frozen heuristic candidates, improved geometry and existing visual results."""
-    four_categories = four_categories or calibrate
+    four_categories = four_categories or calibrate or action_review
     if review_clips and not four_categories:
         raise ValueError("--review-clips requires --four-categories")
     if (calibrate or review_clips) and source is None:
@@ -506,13 +506,22 @@ def math_review(output: Path, *, indices: list[int] | None = None,
                     if scene["source"]==item.path and "football_native" in scene:
                         events.extend(dict(e,origin="native") for e in scene["football_native"]["events"])
                 proposals = football.plan(events,snapshot,lo,hi)
+                uncertain = []
+                if action_review:
+                    from .action_review import plan_actions
+                    scan["baseline_proposals"] = proposals
+                    proposals, uncertain, held = plan_actions(
+                        events, proposals, [s for s in report["scenes"] if s["source"] == item.path],
+                        scan, football.frames(store,lo,hi), pitches[item.path], lo, hi)
+                    scan.update(uncertain=uncertain, held_events=held)
                 scan["cached_decisions"] = scan.pop("decisions")
                 scan["events"] = sorted(events,key=lambda e:e["start"])
                 sources.append(dict(source=item.path,start=lo,end=hi,**scan,proposals=proposals))
                 if review_clips:
-                    for j,g in enumerate(proposals,1):
+                    for j,g in enumerate(proposals+uncertain,1):
                         tags = "-".join(g["categories"]) or "heuristic"
-                        target = root/"review_clips"/f"{len(sources):02d}_{j:03d}_{tags}.mp4"
+                        folder = "review_clips" if j<=len(proposals) else "uncertain_clips"
+                        target = root/folder/f"{len(sources):02d}_{j:03d}_{tags}.mp4"
                         try:
                             target.parent.mkdir(exist_ok=True)
                             cut_virtual_clip("ffmpeg",native_manifest,target,g["clip_start"],g["clip_end"],{"mode":"accurate","encoder":"libx264"})
@@ -521,13 +530,13 @@ def math_review(output: Path, *, indices: list[int] | None = None,
                             target.unlink(missing_ok=True)
                             g["clip_error"] = str(exc)
                             report["status"] = "completed_with_errors"
-            report["football"] = {"categories":football.CATEGORIES,"sources":sources,
+            report["football"] = {"action_review":action_review,"categories":football.CATEGORIES,"sources":sources,
                 "counts":{k:sum(k in g["categories"] for src in sources for g in src["proposals"])
                           for k in football.CATEGORIES},
                 "comparison":football.compare(snapshot,sources,report["scenes"]),
                 "calibration":json.loads((output/"pitch_calibration.json").read_text(encoding="utf-8"))["profiles"],
                 "note":"Full cache plus selected native windows. Proposals require review. "
-                       "Heuristic-only clips remain unclassified. Missing Qwen comparisons are null."}
+                       "Comparison shows raw evidence before action filtering. Missing Qwen comparisons are null."}
         if full_timeline:
             report["timeline"] = []
             for item in manifest.files:

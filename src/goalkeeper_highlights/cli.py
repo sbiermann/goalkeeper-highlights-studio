@@ -79,6 +79,7 @@ def parser() -> argparse.ArgumentParser:
     math_review.add_argument("--qwen-report", type=Path, help="Existing football-review report.json; no model inference")
     math_review.add_argument("--four-categories", action="store_true", help="Scan every cached source for A/B/C/D using saved pitch calibration")
     math_review.add_argument("--calibrate", action="store_true", help="Mark zones per camera and run --four-categories (requires --source)")
+    math_review.add_argument("--action-review", action="store_true", help="Plan clips by action and separate uncertain evidence (implies --four-categories)")
     math_review.add_argument("--review-clips", action="store_true", help="Export separate proposed clips (requires --four-categories and --source)")
     math_review.add_argument("--diagnostic-video", action="store_true", help="Render selected trajectory overlays (requires --source)")
     math_review.add_argument("--refresh-cache", action="store_true", help="Repeat the selected native scans (requires --source)")
@@ -328,7 +329,7 @@ def main() -> int:
                                  source=args.source, ball_model=args.ball_model or "yolo11s.pt", full_timeline=args.full_timeline,
                                  diagnostic_video=args.diagnostic_video, refresh_cache=args.refresh_cache,
                                  four_categories=args.four_categories, calibrate=args.calibrate,
-                                 review_clips=args.review_clips,
+                                 review_clips=args.review_clips, action_review=args.action_review,
                                  progress=progress.update)
         except Exception as exc:
             print(f"\nFEHLER: {exc}", file=sys.stderr)

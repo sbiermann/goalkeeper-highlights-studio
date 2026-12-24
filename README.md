@@ -646,3 +646,30 @@ Suche unter `scenes[].football_native` jeweils die folgenden Angaben.
 
 Die Gesamtübersicht kombiniert den quellweiten Scan und die ergänzenden
 Suchfenster. `cached_decisions` je Quelle bezieht sich allein auf den Scan.
+
+### Aktionsschnitt testen (0.16.50)
+
+`--action-review` aktiviert die vier Kategorien mit neuer Auswahl und neuem
+Schnitt. Voraussetzung sind die gespeicherte Kalibrierung, die vorhandene
+Analysedatenbank und für den Clip-Export die unveränderten Quellen.
+
+```powershell
+goalkeeper-highlights math-review $out --source $src --action-review --review-clips
+```
+
+Ohne `--indices` werden alle Kandidaten berücksichtigt. Vorhandene passende
+Ballmessungen werden wiederverwendet. `--diagnostic-video` ist optional.
+Im neuen Lauf unter `debug/math_review` stehen die Vorschläge in `review_clips`
+und bisherige Clips ohne bestätigte Aktion in `uncertain_clips`. Nummern ändern
+sich beim Teilen und Zusammenführen. Zum Vergleich die Zeitbereiche und
+`heuristic` in `football.sources[].proposals` verwenden. `baseline_proposals`
+enthält die bisherige Planung, `held_events` zurückgestellte Einzelereignisse
+mit Begründung und `uncertain` die separat exportierten Kontrollclips.
+
+Der Schnitt orientiert sich an Ballannahme, Abgabe und Folgeaktion. Eine
+längere Unterbrechung kann mehrere Clips ergeben. Überlappender Vor- und
+Nachlauf wird zwischen unabhängigen Aktionen geteilt. Die zeitliche Nähe
+allein belegt weder Ballbesitz noch einen ausgeführten Standard. Ohne
+Eckmarkierung bleiben hohe seitliche Hereingaben in einen dicht besetzten
+Strafraum mögliche Ecken. Pfiffe und unsichtbare Auslinien können aus
+der Bildgeometrie nicht zuverlässig erkannt werden.

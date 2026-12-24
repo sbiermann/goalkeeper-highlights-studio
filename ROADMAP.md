@@ -344,3 +344,9 @@ Use `analyze VIDEO --output EXISTING --reclassify-only --football-review --qwen-
 - [x] Review short gaps, build-up phases, independent clearance and keeper
   events, relative player motion and category decisions from existing data.
 - [ ] Validate newly proposed actions across unseen matches and camera angles.
+
+## 0.16.50 – Action review
+
+- [x] Add optional action-based selection, restart checks, release context,
+  independent cuts and overlap handling to cached review.
+- [ ] Validate misses, corner hypotheses and edited boundaries on other games.
