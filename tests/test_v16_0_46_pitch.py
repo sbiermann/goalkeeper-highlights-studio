@@ -97,7 +97,7 @@ def test_second_source_copy_and_skip(monkeypatch):
     for name in ("namedWindow", "moveWindow", "setMouseCallback", "imshow", "destroyAllWindows"):
         monkeypatch.setattr(cv2, name, lambda *a: None)
     monkeypatch.setattr(cv2, "getWindowProperty", lambda *a: 1)
-    keys = iter([ord("k"), ord("z"), ord("s"), 13])
+    keys = iter([ord("k"), ord("z"), ord("s"), 13, ord("k"), 13])
     monkeypatch.setattr(cv2, "waitKey", lambda _: next(keys))
     assert mark(frame, "camera", profile()) == profile()
 
@@ -146,8 +146,6 @@ def test_wrong_six_yard_line_keeps_overlays_and_allows_retry(monkeypatch):
         yield 13
         assert ui["image"][400, 500, 1] > image[400, 500, 1]
         send(points[16])
-        yield ord("s")
-        yield ord("s")
         yield 13
 
     keys = actions()

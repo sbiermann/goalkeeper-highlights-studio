@@ -79,6 +79,7 @@ def parser() -> argparse.ArgumentParser:
     math_review.add_argument("--qwen-report", type=Path, help="Existing football-review report.json; no model inference")
     math_review.add_argument("--four-categories", action="store_true", help="Scan every cached source for A/B/C/D using saved pitch calibration")
     math_review.add_argument("--calibrate", action="store_true", help="Mark zones per camera and run --four-categories (requires --source)")
+    math_review.add_argument("--score-review", action="store_true", help="Score each source continuously and search uncovered activity with --source")
     math_review.add_argument("--action-review", action="store_true", help="Plan clips by action and separate uncertain evidence (implies --four-categories)")
     math_review.add_argument("--review-clips", action="store_true", help="Export separate proposed clips (requires --four-categories and --source)")
     math_review.add_argument("--diagnostic-video", action="store_true", help="Render selected trajectory overlays (requires --source)")
@@ -329,7 +330,7 @@ def main() -> int:
                                  source=args.source, ball_model=args.ball_model or "yolo11s.pt", full_timeline=args.full_timeline,
                                  diagnostic_video=args.diagnostic_video, refresh_cache=args.refresh_cache,
                                  four_categories=args.four_categories, calibrate=args.calibrate,
-                                 review_clips=args.review_clips, action_review=args.action_review,
+                                 review_clips=args.review_clips, action_review=args.action_review, score_review=args.score_review,
                                  progress=progress.update)
         except Exception as exc:
             print(f"\nFEHLER: {exc}", file=sys.stderr)
@@ -356,6 +357,10 @@ def main() -> int:
                 print(f"       Video: {scene['video_error']}",file=sys.stderr)
         if "football" in report:
             print("A/B/C/D – Vorschläge je Kategorie:",report["football"]["counts"])
+        if args.score_review:
+            sources = report["football"]["sources"]
+            clips = [g for src in sources for g in src["proposals"]]
+            print(f"Score-Review: {len(clips)} Clips, davon {sum(g['score_only'] for g in clips)} zusätzlich")
         print(f"Mathematik-Report: {report['report']}")
         return int(report["status"]!="completed")
     if args.command == "debug-export":

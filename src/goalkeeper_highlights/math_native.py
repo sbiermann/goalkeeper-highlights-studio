@@ -144,7 +144,7 @@ def measurements(output, manifest, candidate, store, detector, times, refresh, p
     return values, diag, shifts
 
 
-def render(path: Path, source, times, values, result, store, *, pitch=None, football=None) -> None:
+def render(path: Path, source, times, values, result, store, *, pitch=None, football=None, scores=None) -> None:
     """Silent MP4 at source FPS. Overlays only on time-aligned decoded frames."""
     from bisect import bisect_left
 
@@ -219,6 +219,16 @@ def render(path: Path, source, times, values, result, store, *, pitch=None, foot
                 2,
                 cv2.LINE_AA,
             )
+            if scores is not None:
+                _, danger, keeper, situation, total = scores[stamp]
+                y = frame.shape[0]-70
+                cv2.rectangle(frame,(0,y),(frame.shape[1],y+70),(20,20,20),-1)
+                cv2.putText(frame,f"Score {total}   Gefahr {danger}   TW {keeper}   Situation {situation}",
+                            (10,y+23),cv2.FONT_HERSHEY_SIMPLEX,.65,(255,255,255),2)
+                history = times[max(0,i-100):i+1]
+                line = [(10+j*5,y+65-int(scores[v][4]*.34)) for j,v in enumerate(history)]
+                if len(line)>1:
+                    cv2.polylines(frame,[np.int32(line)],False,(50,220,230),2)
             writer.write(frame)
             count += 1
         if not count or t < times[-1] - 0.6 / fps:

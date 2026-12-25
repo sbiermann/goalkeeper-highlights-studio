@@ -350,3 +350,9 @@ Use `analyze VIDEO --output EXISTING --reclassify-only --football-review --qwen-
 - [x] Add optional action-based selection, restart checks, release context,
   independent cuts and overlap handling to cached review.
 - [ ] Validate misses, corner hypotheses and edited boundaries on other games.
+
+## 0.16.51 – Score review
+
+- [x] Review all sources for unlabelled action, direct touches and possible
+  off-screen corners. Keep action comparisons and diagnostic timelines.
+- [ ] Check extra proposals and missed events on independent full matches.

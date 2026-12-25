@@ -568,8 +568,8 @@ Links und rechts beziehen sich auf das Bild.
    rechts markieren. Dann je einen Punkt auf der linken und rechten Seitenlinie
    in Richtung Kamera wählen. Unsichtbare Seiten einzeln mit S überspringen.
 3. **5-m-Raum (grün)** – dieselben Schritte für den Fünfmeterraum wiederholen.
-4. Elfmeterpunkt und beide Eckbereiche markieren. Unsichtbare Eckbereiche
-   mit S überspringen. Dort entfällt die direkte Eckenerkennung.
+4. Den Elfmeterpunkt markieren und mit Enter bestätigen. Die Eckfahnen dürfen
+   außerhalb des Bildes liegen. Vorhandene Profile bleiben gültig.
 
 Die grüne Vorderlinie des Fünfmeterraums liegt zwischen Torlinie und
 Elfmeterpunkt. Beim Bewegen der Maus erscheint eine Vorschau. Ein roter Ring
@@ -673,3 +673,35 @@ allein belegt weder Ballbesitz noch einen ausgeführten Standard. Ohne
 Eckmarkierung bleiben hohe seitliche Hereingaben in einen dicht besetzten
 Strafraum mögliche Ecken. Pfiffe und unsichtbare Auslinien können aus
 der Bildgeometrie nicht zuverlässig erkannt werden.
+
+### Vollständigkeit mit --score-review prüfen (0.16.51)
+
+Der optionale Modus ergänzt die Aktionsauswahl um eine durchgehende Bewertung
+je Quelldatei. Er nutzt vorhandenes Tracking und die gespeicherte Kalibrierung.
+
+```powershell
+goalkeeper-highlights math-review $out --source $src --score-review --review-clips --diagnostic-video
+```
+
+Ohne Quelle funktioniert `goalkeeper-highlights math-review $out --score-review`
+mit den normalen Trackingdaten. Für die dichtere Ballsuche im Cache, zusätzliche
+Suchfenster und den Videoexport ist die Quelle erforderlich. Auch mit
+`--indices` läuft die Suche außerhalb der ausgewählten Fenster über das Spiel.
+Zusätzliche Messungen werden im Ballcache gespeichert. Ein erneuter Lauf mit
+denselben Eingaben verwendet sie wieder.
+
+In `report.json` enthält `football.sources[].score_timeline` pro gespeichertem
+Frame Zeit in Sekunden, Torgefahr, Torwartinteraktion, Spielsituation und
+deren Maximum. Die Werte von 0 bis 100 sind keine Prozentangaben. Null kann
+auch fehlende Messungen bedeuten. 35 merkt eine Szene vor, 55 eröffnet einen
+Vorschlag. Drei Sekunden unter 25 beenden die Phase. Fünf Sekunden Vorlauf
+und vier Sekunden Nachlauf werden bei zusammenhängenden Aktionen erweitert
+und bei unabhängigen Nachbarclips gekürzt.
+
+`action_proposals` zeigt den Vergleichsstand. In `proposals` kennzeichnet
+`score_only` zusätzliche Vorschläge, auch im Dateinamen durch `score`.
+`search_windows` und `extra_searches` zeigen geplante und ausgeführte Zusatzsuchen.
+Die Diagnosevideos `score_*.mp4` zeigen den Verlauf pro Vorschlag.
+Unklare Kategorien verhindern keinen Clip. Nahe oder hoch fliegende Bälle
+können in der Kameraprojektion täuschen. Auch bereits aussortierte Szenen
+können wieder erscheinen.

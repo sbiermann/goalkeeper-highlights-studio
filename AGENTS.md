@@ -3,6 +3,26 @@
 ## Project goal
 Goalkeeper Highlights Studio analyzes football video from a fixed camera behind a goal and creates local goalkeeper highlight clips.
 
+## Permanent selection principles — recall before classification
+
+- Prioritize finding every relevant action by the selected goalkeeper. Accept
+  extra review candidates when uncertain. Category confidence, a Qwen verdict
+  and historical candidate membership must never be prerequisites for selection.
+- Every supported in-play touch matters anywhere on the pitch. Weight catching,
+  picking up, receiving, clearing and passing highly even beyond the penalty
+  area. A direct pass needs no minimum possession time. Keep approach, contact
+  and follow-through. Distinguish genuine velocity changes from mere proximity.
+- Evaluate threat, keeper interaction and game situation independently across
+  every source. Take the strongest evidence. Increase threat on approach to
+  the penalty area, six-yard area and goal. Let threat fall as play moves away
+  without cancelling a proven interaction or cutting off its outcome.
+- Expect both corner flags off screen. Infer possible corners from the observed
+  lateral flight, direction, player concentration and movement. Never require
+  corner clicks. Preserve dangerous deliveries even when the restart is unclear.
+- Review scores are evidence rankings, never calibrated probabilities. Inspect
+  omitted play and extra clips as well as labels. Keep time-aligned diagnostics
+  and reuse existing measurements for reproducible comparisons.
+
 ## Central product requirement — the four football highlight categories
 
 Every change to detection, review, classification, clip planning and evaluation

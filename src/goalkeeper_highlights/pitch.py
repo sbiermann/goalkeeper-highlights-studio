@@ -31,10 +31,8 @@ STEPS = [
         )
     ],
     "Elfmeterpunkt",
-    "Eckbereich links (S falls unsichtbar)",
-    "Eckbereich rechts (S falls unsichtbar)",
 ]
-OPTIONAL = {9, 10, 14, 15, 17, 18}
+OPTIONAL = {9, 10, 14, 15}
 
 
 def curve(points: list, width: int, height: int) -> np.ndarray:
@@ -131,7 +129,7 @@ class Pitch:
             if points.get("model") != "wide-v1":
                 raise ValueError("Unknown camera geometry")
             points = points["points"]
-        if len(points) != (len(STEPS) if wide else 15) or width <= 0 or height <= 0:
+        if len(points) not in ((17,19) if wide else (15,)) or width <= 0 or height <= 0:
             raise ValueError("Invalid pitch calibration")
 
         def xy(p):
@@ -142,7 +140,7 @@ class Pitch:
 
         if wide:
             for i, point in enumerate(points):
-                if point is None and i in OPTIONAL:
+                if point is None and (i in OPTIONAL or i >= 17):
                     continue
                 if point is None:
                     raise ValueError("Fehlender Pflichtpunkt")
@@ -376,13 +374,13 @@ def mark(frame: np.ndarray, name: str, previous: dict | None) -> dict:
             if key == ord("k") and previous:
                 try:
                     validate(previous["points"])
-                    points[:] = previous["points"]
+                    points[:] = previous["points"][:len(STEPS)]
                 except ValueError as exc:
                     error = str(exc)
             if key == ord("s") and len(points) in OPTIONAL:
                 points.append(None)
             if key in (10, 13) and len(points) == len(STEPS) and not error:
-                profile = {"model": "wide-v1", "points": points}
+                profile = {"model": "wide-v1", "points": points + [None, None]}
                 Pitch.load(profile, w, h)
                 return profile
     finally:

@@ -350,8 +350,9 @@ def math_review(output: Path, *, indices: list[int] | None = None,
                 qwen_report: Path | None = None, source: Path | None = None,
                 ball_model: str = "yolo11s.pt", full_timeline: bool = False, diagnostic_video: bool = False,
                 refresh_cache: bool = False, four_categories: bool = False, calibrate: bool = False,
-                review_clips: bool = False, action_review: bool = False, progress=None) -> dict:
+                review_clips: bool = False, action_review: bool = False, score_review: bool = False, progress=None) -> dict:
     """Compare frozen heuristic candidates, improved geometry and existing visual results."""
+    action_review = action_review or score_review
     four_categories = four_categories or calibrate or action_review
     if review_clips and not four_categories:
         raise ValueError("--review-clips requires --four-categories")
@@ -471,7 +472,7 @@ def math_review(output: Path, *, indices: list[int] | None = None,
                                                    football.frames(store,start,end),pitch)
                         scene["football_native"] = analysis
                         overlay = {"pitch":pitch,"football":analysis}
-                    if diagnostic_video:
+                    if diagnostic_video and not score_review:
                         from .math_native import render
                         clip = root/f"trajectory_{index:03d}.mp4"
                         try:
@@ -499,27 +500,81 @@ def math_review(output: Path, *, indices: list[int] | None = None,
                 if progress:
                     progress(1.,f"A/B/C/D: {item.name}")
                 observed = cached_observations(store,lo,hi,rules.confidence)
-                scan = football.detect(observed,observed,{},{"actions":[]},rules,
-                                       football.frames(store,lo,hi),pitches[item.path])
+                samples = football.frames(store,lo,hi)
+                scan = football.detect(observed,observed,{},{"actions":[]},rules,samples,pitches[item.path])
                 events = [dict(e,origin="cached") for e in scan["events"]]
                 for scene in report["scenes"]:
                     if scene["source"]==item.path and "football_native" in scene:
                         events.extend(dict(e,origin="native") for e in scene["football_native"]["events"])
+                source_scenes = [s for s in report["scenes"] if s["source"] == item.path]
+                if score_review:
+                    from . import highlight_score as scoring
+                    pitch = pitches[item.path]
+                    scores, contacts = scoring.score(samples,pitch,scan)
+                    overlay_path = {r["time"]:r for r in scan["motion"]["path"]}
+                    covered = [(s["start"],s["end"]) for s in source_scenes
+                               if s.get("native_search",{}).get("status")=="completed"]
+                    windows = list(scoring.search_windows(scores,covered,lo,hi))
+                    extras = scoring.additional(output,native_manifest,store,detector,samples,observed,
+                        pitch,rules,windows,refresh_cache,progress) if detector else []
+                    scan.update(search_windows=windows, extra_searches=extras)
+                    for extra_window in extras:
+                        if "error" in extra_window:
+                            report["status"]="completed_with_errors"
+                        if "analysis" in extra_window:
+                            extra_analysis=extra_window["analysis"]
+                            source_scenes.append({**extra_window,"football_native":extra_analysis,
+                                                  "heuristic":{"accepted":False}})
+                            events.extend(dict(e,origin="extra") for e in extra_analysis["events"])
+                    for scene in source_scenes:
+                        if "football_native" in scene:
+                            segment = [f for f in samples if scene["start"]<=f.time<scene["end"]]
+                            local_scores, local_contacts = scoring.score(segment,pitch,scene["football_native"])
+                            if diagnostic_video:
+                                for row in scene["football_native"]["motion"]["path"]:
+                                    stamp=row["time"]
+                                    if stamp in local_scores and local_scores[stamp][4]>=scores[stamp][4]:
+                                        overlay_path[stamp]={**row,"segment":(scene["start"],row["segment"])}
+                            scoring.merge_scores(scores,local_scores)
+                            contacts.extend(local_contacts)
                 proposals = football.plan(events,snapshot,lo,hi)
                 uncertain = []
                 if action_review:
                     from .action_review import plan_actions
                     scan["baseline_proposals"] = proposals
                     proposals, uncertain, held = plan_actions(
-                        events, proposals, [s for s in report["scenes"] if s["source"] == item.path],
-                        scan, football.frames(store,lo,hi), pitches[item.path], lo, hi)
+                        events, proposals, source_scenes,
+                        scan, samples, pitches[item.path], lo, hi)
                     scan.update(uncertain=uncertain, held_events=held)
+                if score_review:
+                    scan["action_proposals"]=proposals
+                    events.extend(contacts)
+                    proposals=scoring.edit(scores,events,proposals,lo,hi)
+                    uncertain=[u for u in uncertain if not any(
+                        p["start"]<=u["end"] and p["end"]>=u["start"] for p in proposals)]
+                    scan.update(uncertain=uncertain,score_columns=["time","danger","keeper","situation","score"],
+                                score_timeline=list(scores.values()))
+                    if diagnostic_video:
+                        from .math_native import render
+                        for number,g in enumerate(proposals,1):
+                            clip=root/f"score_{len(sources)+1:02d}_{number:03d}.mp4"
+                            stamps=[t for t in scores if g["clip_start"]<=t<g["clip_end"]]
+                            try:
+                                render(clip,item,stamps,observed,scan["motion"],store,pitch=pitch,
+                                       football={**scan,"motion":{"path":list(overlay_path.values())},"events":events},scores=scores)
+                                g["diagnostic_video"]=str(clip)
+                            except Exception as exc:
+                                clip.unlink(missing_ok=True)
+                                g["video_error"]=str(exc)
+                                report["status"]="completed_with_errors"
                 scan["cached_decisions"] = scan.pop("decisions")
                 scan["events"] = sorted(events,key=lambda e:e["start"])
                 sources.append(dict(source=item.path,start=lo,end=hi,**scan,proposals=proposals))
                 if review_clips:
                     for j,g in enumerate(proposals+uncertain,1):
                         tags = "-".join(g["categories"]) or "heuristic"
+                        if g.get("score_only"):
+                            tags = "score" + ("-" + "-".join(g["categories"]) if g["categories"] else "")
                         folder = "review_clips" if j<=len(proposals) else "uncertain_clips"
                         target = root/folder/f"{len(sources):02d}_{j:03d}_{tags}.mp4"
                         try:
@@ -530,7 +585,7 @@ def math_review(output: Path, *, indices: list[int] | None = None,
                             target.unlink(missing_ok=True)
                             g["clip_error"] = str(exc)
                             report["status"] = "completed_with_errors"
-            report["football"] = {"action_review":action_review,"categories":football.CATEGORIES,"sources":sources,
+            report["football"] = {"score_review":score_review,"action_review":action_review,"categories":football.CATEGORIES,"sources":sources,
                 "counts":{k:sum(k in g["categories"] for src in sources for g in src["proposals"])
                           for k in football.CATEGORIES},
                 "comparison":football.compare(snapshot,sources,report["scenes"]),

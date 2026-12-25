@@ -850,3 +850,9 @@ Use `analyze VIDEO --output EXISTING --reclassify-only --football-review --qwen-
   and infer possible corners from wide entries into crowded areas.
 - Split unrelated actions, connect follow-up play and trim overlapping context.
   Keep uncertain clips separate and retain the original plan for comparison.
+
+## 0.16.51 – Recall-first score review
+
+- Add per-frame threat, keeper and situation scores, short-contact evidence,
+  additional source-wide search windows, score-based cuts and video diagnostics.
+- Remove corner prompts while retaining legacy profiles and comparison plans.
