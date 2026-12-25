@@ -116,7 +116,7 @@ def test_v0_13_28_track_runner_omits_deprecated_half_in_fp32() -> None:
     assert "half" not in runner.kwargs
 
 
-def test_v0_13_28_track_runner_sets_half_only_for_fp16() -> None:
+def test_v0_16_27_track_runner_uses_supported_fp16_api() -> None:
     runner = _TrackRunner(
         model=object(),
         yolo={"tracker": "bytetrack.yaml", "confidence": 0.25, "iou": 0.45, "image_size": 640},
@@ -124,7 +124,12 @@ def test_v0_13_28_track_runner_sets_half_only_for_fp16() -> None:
         fp16_enabled=True,
         mode="legacy",
     )
-    assert runner.kwargs["half"] is True
+    from ultralytics.cfg import DEFAULT_CFG_DICT
+    if "quantize" in DEFAULT_CFG_DICT:
+        assert runner.kwargs["quantize"] == 16
+        assert "half" not in runner.kwargs
+    else:
+        assert runner.kwargs["half"] is True
 
 
 def test_v0_13_21_benchmark_metrics_precision_fields() -> None:

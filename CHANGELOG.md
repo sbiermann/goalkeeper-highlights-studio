@@ -1,3 +1,97 @@
+## v0.16.27 - Tracking recovery and identity stability (P0–P2)
+
+- Use persistent public YOLO tracking for warmup and all frames; remove callback and tracker-update monkey patches. Keep source-boundary resets. The former optimized selection is now a compatibility alias.
+- Preserve external wall/YOLO timings; internal profiling fields are retained for compatibility but explicitly marked unavailable.
+- Keep an already confirmed keeper briefly through a mild single-garment fluctuation or unknown visibility, without learning or switching identities. Use up to six coherent outfit references anchored to the immutable manual profile; require complete matching outfits for handovers.
+- Distinguish visible garment mismatch from unknown visibility; record per-garment visibility and bank size in decision diagnostics.
+- Export per-source and global detection coverage, trackless/qualified ball counts and sustained empty-person gaps to `detection_health.json`; warn on major coverage failures. Counts are post-tracking, not raw pre-tracker inference.
+- Declare `lap`; synchronize defaults; use `quantize` where supported, falling back to the older Ultralytics precision API.
+- Regression tests use real Ultralytics registration and ByteTrack with 300 deterministic frames, without needing model weights. Real CUDA/video validation remains pending.
+
+## v0.16.26 - Routing regression coverage
+
+- Update HIGH routing fixtures to include corroborating tracking evidence.
+- Cover weak tracking, rejected candidates and disabled Qwen; expose the reason for HIGH downgrade.
+
+## v0.16.25 - P2.1/P2.2
+
+- Cache recovery observations between database writes with defensive copies.
+- Periodic Qwen allocator cleanup and explicit tensor reference release; retain frame budget and review rules.
+- Record extraction, cleanup, planning and cache metrics.
+- Add action review audit with boundary flags and both normalized visual passes.
+
+## v0.16.24 - P1.4–P1.6
+
+- Prioritize action boundaries and contact-near frames.
+- Validate actual image indices, boolean types, numeric ranges and semantic consistency; retry malformed/unknown evidence.
+- Require corroboration for direct high routing and visual rescue; protect strong rejection reasons and allow corroborated borderline review.
+
+## v0.16.23 - P1.1–P1.3
+
+- Mask recovery by action cores rather than padded clips; reject motion estimates across observation gaps or track changes.
+- Localize recovery triggers using close dynamic evidence instead of search-window starts.
+- Plan accepted action windows with category-specific context and evidence-linked continuation, bounded by source and next accepted trigger.
+- Preserve existing rules for distribution, corners and unlocalized recovery.
+
+## v0.16.22 - P0.3/P0.4
+
+- Separate visual review windows from export boundaries; include detected action core and trigger within source limits.
+- Retry context no longer mutates export boundaries.
+- Enforce trigger containment after final clip refinement and source clamping, with diagnostics.
+- Rebuild stale clips after retracking.
+
+### P0.2 follow-up
+
+- Require independent agreement of all three clothing regions for manual-anchor tracking and reuse; no compensation by location or track ID.
+- Conservative geometric visibility gate; brief existing-track grace without reference updates, no new track confirmation on unknown visibility.
+
+## v0.16.21 - manual goalkeeper anchor
+
+- Add manual-first selection on the first frame containing detected people, with automatic modes retained.
+- Persist recording-scoped torso, shorts and socks colour histograms outside the analysis output; reuse only on a clear appearance match.
+- Keep the original anchor immutable during adaptive tracking; allow explicit reselection.
+- Leave event classification and clip boundaries unchanged.
+
+## v0.16.19 - split debug archives
+
+- Separate diagnostics, tracking database and independently extractable image archives (20 MB target).
+- Apply split export to both analysis and debug-export.
+
+## 0.16.20
+
+- Separate keeper identity and multipart appearance profiles with protected reference and identity provenance.
+- Improve observed ball continuity, visual review and defensive corner proposals.
+- Require corroborated release evidence and adapt isolated clip boundaries.
+- Add cached detection replay via `--retrack-only` with database backup and timeline validation.
+- Unit tests: 328 passed on Windows; end-to-end video validation pending.
+
+## v0.16.18 - compact debug export
+
+- Save debug image copies as JPEG without changing inference images.
+- Repackage existing diagnostics with debug-export --compact, without rerunning analysis.
+- Preserve original files and exclude video and nested archives.
+
+## v0.16.17 - inspectable visual inputs
+
+- Action-centered sampling, numbered debug images, aspect-preserving keeper crops and ball hypotheses.
+- Conservative normalization of visual evidence and visible Qwen progress.
+- Exclude nested ZIP archives from diagnostics.
+- Full match validation pending.
+
+## v0.16.15 - cached visual review and bounded inference
+
+- Add --reclassify-only to reuse cached candidates and regenerate exports.
+- Bound visual frame count and image tokens; release first-pass tensors before retry.
+- Distinguish weak continuation markers from corroborated continuation for compact windows.
+- Add regression tests; full video and GPU validation pending.
+
+## v0.16.14 - general event review and compact action windows
+
+- Route uncertain recovery and sweep candidates to optional visual review, including previously rejected candidates.
+- Allow visually confirmed defending corners without goalkeeper contact when Qwen is enabled.
+- Trim excess context around isolated observed actions while preserving merged phases and possession.
+- No recording-specific overrides. Real-match validation pending.
+
 ## v0.16.13 - remove recording-specific review overrides
 
 - Remove the recording-specific review-feedback hook and hardcoded per-event accept/reject and trim overrides introduced in v0.16.11 and v0.16.12.
@@ -597,3 +691,186 @@ Maintenance and quality release based on the reviewed 0.13.3 routing implementat
 - Prevent recovered ball observations from triggering or extending event-engine contacts and candidate merges.
 - Restrict provisional identity confirmation and keeper bootstrap to genuine ball detections.
 - Preserve bounded recovery for visualization and diagnostic traces only; report this provenance explicitly.
+
+
+## V0.16.28 — P0 identity and ball evidence
+
+- Relax pose/edge visibility gates; preserve established identity through bounded occlusion, without training from uncertain frames.
+- Admit anchor-matching clothing snapshots at the garment threshold; require repeated full-outfit evidence for new tracks.
+- Capture raw ball detections before ByteTrack using an observation-only callback; retain tracked persons.
+- P1/P2 and event classification unchanged. Real-video validation pending.
+
+## V0.16.29 — P0.7–P0.10: Qwen, manual selection and action coverage
+
+- Qwen uses native eager attention; Transformers 5 optional Hub kernels are disabled explicitly. If configured CUDA 4-bit loading fails, retry native CUDA FP16. No silent CPU fallback from CUDA.
+- Requested visual review cannot silently succeed on a model-load failure. Persist all attempts, exception types and tracebacks in `analysis/qwen_load.json`, retain detection and its preclassification snapshot, and fail the run before publishing new clips. Retry with `--reclassify-only --qwen`. Successful reports identify effective model mode and review counts/errors.
+- Default manual-first selection requires a new confirmation for each fresh detection (including overwrite). Reuse of the persisted profile is only allowed in explicit retracking, unless forced reselection is enabled; completed detection resume/reclassification do not repeat detection.
+- Final export preserves the known action start/end for accepted and rejected candidates; source boundaries remain mandatory unless the existing cross-source policy allows otherwise. A source-limited action is recorded without altering the observed action timestamps. The observed core takes precedence over duration trimming.
+- No changes to event thresholds, routing decisions, recovery or P1/P2. Actual Windows RTX 5070 Ti Qwen execution and real-video validation remain pending.
+
+## V0.16.30 — P0.11–P0.16: reliable visual review
+
+- Six-field JSON contract: a single evidence enum, matching category, actual image references, bounded numeric scores and short description. Derive legacy contact/corner booleans only from the validated contract. Contradictions and invalid data remain unknown.
+- Enforce schema during greedy generation through LM Format Enforcer's public core (compatible with Transformers 5.27 tokenizer relocation). Log constraint setup/callback failures and fall back explicitly to strict prompt validation. Never accept schema validity alone as visual truth.
+- Stop generated-token/punctuation loops, bound token budget, preserve raw responses and pass-specific validity/constraint/loop counters. Retry prompts address the specific failure without anchoring the next review to the prior prediction; conflicting valid passes remain unknown regardless of confidence.
+- Large FRAME labels, no timestamp on image, numbered text/image pairs and actual frame-count bounds. Timestamps remain in image filenames.
+- `--qwen-precision auto|4bit|fp16|bf16`; explicit modes never silently fall back. `--qwen-compare --reclassify-only` replays the original preclassification snapshot without YOLO or clip updates, emits `analysis/qwen_precision_comparison.json`, including first-pass image hashes and per-mode evidence/decision/error statistics. Accuracy requires human labels; no automatic choice of a different production precision.
+- P1/P2, routing eligibility, event thresholds, YOLO, tracking and clip boundaries unchanged. GPU precision-quality comparison must be run on the target machine.
+
+## 0.16.31 — Qwen input audit
+
+Auto precision prefers BF16, then 4-bit, then FP16 on CUDA. Explicit precision remains strict. Lossless input/original PNG pairs and frames.json record timestamps, boxes and crop bounds; comparison exports per precision. Processor grid is recorded in generation metadata. Isolated human-labelled review: `analyze VIDEO --output EXISTING --qwen-confirmed-actions labels.json`. Labels are a JSON list of objects with start, contact, end (global seconds) and expected (visible_contact, visible_corner or visible_no_contact). No cached decisions or clips are changed. Real visual verification remains pending.
+
+## 0.16.32 — P0 Qwen visual-input experiment
+
+- Isolated cache-only audit: BF16 by default, one model load, seven controlled variants (production baseline, neutral prompt with JSON constraints, identical prompt without constraints, free description, unmarked composite, native keeper detail, contact-focused temporal sequence).
+- Export lossless originals, marked/unmarked/detail inputs, crop and ball-coverage metadata, frame timestamps and decoder indices. Reconstruct the actual Qwen2-VL processor patches into RGB PNG previews; record exact tensor hashes, grid, resolution and visual tokens. Unsupported layouts are reported explicitly.
+- Compare image and processor hashes for prompt-only trials; retain raw outputs, validation and optional human-label matches. No changes to routing, event thresholds, detection, candidate records or clips. The comparison uses a strictly read-only database and generates a separate video-free, lossless ZIP. Actual visual quality still needs verification on the target GPU.
+
+## 0.16.33 — P0 evidence audit
+
+- New isolated `--qwen-evidence-audit`: select plausible ball hypotheses from all cached frame detections, keep discontinuities, competing hypotheses, insufficient support and ambiguous shoe/ball observations explainable. Never promote a tracking hypothesis to contact evidence by itself.
+- Select an evidence-supported contact-time hypothesis (explicit unverified trigger fallback, or human-labeled contact), sample densely, and use one source-bounded native union crop encompassing the confirmed goalkeeper and supported ball boxes. Keep the ordinary baseline as a reference.
+- Compare 384/768 requested image tokens on the same ROI sequence and prompt. Verify actual token grids and image hashes, report projected ball dimensions and CUDA peak allocated/reserved memory. Do not equate upsampling with recovered source detail; failed high-resolution runs are explicit.
+- Two-stage free observations and independent structured visual verification on identical processor pixels; the experimental single-action enum derives evidence/category together, preventing contradictory pairs; require cited distinct frames with coherent supported tracking for a decisive diagnostic result. Unsupported or contradictory claims remain UNKNOWN, not a rejection of the candidate. Human labels, not decisiveness, determine accuracy.
+- Content-addressed lossless processor previews (including deduplication of repeated temporal slices), report and split ZIPs (target 32 MiB). No duplicate raw source images or videos. Old input/precision audits and production pipeline remain available and unchanged in behavior. Real-video and real-GPU validation required before enabling experimental decisions in production.
+
+## 0.16.34 — P0 evidence audit correction
+
+- Explicit native ROI resize to patch/merge-aligned 384/768-token grids; disable processor auto-resize only for audit requests and restore it afterward. Validate every actual grid; the comparison requires identical native images, strictly larger processed areas and token counts, and different tensor hashes.
+- Select a close, unambiguous moving-ball hypothesis, prioritize before/contact/after observations on the same trajectory, and record remaining uncertainty. Bounded native-resolution ball-only YOLO retry on CPU (max 25 frames, 960px inference, 0.06 confidence); revalidate the retry independently before replacing insufficient cached evidence.
+- Keep free observations diagnostic-only. Independent verification receives images and a neutral prompt, never previous free-text claims. Confirm only corroborated matching evidence/category with shared supported frames on identical model-input pixels.
+- Export a snapshot-bound reference-label template. Humans supply labels; report evidence/category matches, errors and abstentions separately. No production detection, routing, candidate, or clip changes. Real-video and real-GPU validation remains necessary.
+
+## 0.16.35 — P0 multi-episode evidence and native-resource audit
+
+- Use the same timestamp association policy for planning, sampling, and decoded-frame validation. Re-evaluate the actual decoded temporal support before deciding on a local retry; search bounded later/earlier windows with larger native ROIs, retaining competing hypotheses and independent retry diagnostics. At most three 25-frame retries per candidate.
+- Use velocity-aware links and conservative ambiguity/unsupported stationary-jump filtering. Read keeper and other person boxes from the same cached frame; distinguish keeper, other-player, away and ambiguous proximity. Tracking can corroborate, never prove physical contact.
+- Review up to four distinct source-local action hypotheses across the review window, including acquisition/release and later keeper actions. The audit-only enum distinguishes receiving a pass, deliberate distribution, hands catches, and field-player contact; require a genuine consistent incoming/departing ball trajectory where applicable. Independent verification remains mandatory; unknown is not a rejection.
+- Token ceiling adapts to native crop area, frame count and available GPU memory; release unused CUDA allocator blocks before and after each trial. Preserve actual processor-grid validation and report explicit native-budget skips. Upsampling cannot recover source detail.
+- Reference labels may specify an ordered action sequence and category; report ordered matches, abstentions, and keeper false positives separately. Human-confirmed snapshots are evaluation fixtures, never recognition rules or prompt inputs. No production candidate, detection, routing or clip changes. Real-video and real-GPU validation remains required.
+
+## 0.16.36 — P0 quality-first contact and action verification
+
+- Recognition quality takes precedence over runtime and VRAM optimization. The read-only evidence audit uses 384/768-token resolution comparisons and 768 tokens per image for all decisive reviews, including secondary episodes and fresh context. Native crop size and free CUDA memory are diagnostic only; upsampling does not restore lost source detail. Failed high-quality inference is recorded, never silently replaced by low-quality evidence.
+- Require explicit visible contact frame numbers, body part (hand/foot/body), and observed before/after state in the audit JSON. Compare source-local motion with those exact contact frames; a ready stance, proximity or merely an incoming ball cannot certify a save/catch. Distinguish hand catch/control, foot reception/release, deflection, and field-player contact. Native CPU pose inference (default `yolo11s-pose.pt`, first use may download weights) corroborates wrist/ankle geometry without changing keeper identity. Missing or ambiguous pose measurements are reported and are not proof of contact.
+- Preserve up to eight distinct player/action hypotheses, including closely spaced different actors and arrival/release phases. Wider native redetection searches up to five distributed windows per initial phase and up to 150 sampled frames per candidate, including full-frame 1920px inference when the source size warrants it. Order confirmed actions by actual cited contact time rather than trigger time.
+- Re-decode new wider-context frames and verify agreement by actual contact time, body part and action; if unresolved, independently review the fresh sequence. Never resolve a contradiction between two verified views by confidence alone. Preserve raw trials, actual processor previews, pose status and abstentions. No match-specific labels or reference JSON required.
+- The experimental audit remains read-only. Production detection, routing, classification decisions and clips are unchanged until actual-video validation supports promotion. The real Windows/CUDA run and pose-weight availability must be verified on the target machine.
+
+## 0.16.37 — Model-independent visual comparison
+
+- `--vlm-compare --reclassify-only` compares six local model profiles serially (Qwen2.5-VL-3B BF16, Qwen3-VL-4B BF16, Qwen3-VL-8B NF4, Qwen3.5-9B NF4, InternVL3.5-8B-HF NF4, experimental Cosmos-Reason2-8B NF4). Use `--vlm-models` to select a subset. Default profiles require CUDA and a recent Transformers version (5.27.1 used for processor tests); no remote model code, precision fallback, hidden CPU offload, or automatic production switching. Cosmos is experimental on 16 GB; official recommendations exceed that hardware. Failed model loads/inference are recorded and the remaining models continue.
+- Freeze uniform source-bounded sequences once (overview plus cached local action hypotheses, 12 frames by default; `--vlm-frame-count 8|12|16` explicitly chooses a shared count). Save lossless numbered images with the tracked keeper box, record decoded indices, timestamp mapping, sampling FPS and source/processor hashes. Compare identical source images through separate image and actual video inputs. Qwen uses explicitly sized 768-token image grids and native temporal patch processing without processor resampling; InternVL uses its native tile/video preprocessing. Record actual spatial/temporal grids or tensor shapes; identical source pixels do not imply identical model encodings.
+- Use the same neutral contact-action prompt and strict post-generation JSON validation (no grammar bias); retain raw proposals, contact/body-part evidence and tracking/pose corroboration separately. Report per-modality category/abstention/error counts, ordered candidate actions and optional snapshot-bound human reference metrics. No accuracy or model winner inferred from confidence or decisiveness; inspect actual candidate actions and test independent recordings. Cached candidate selection still limits recall evaluation.
+- Report `debug/vlm_model_comparison/run_*/report.json`, with one shared lossless input set next to it. No analysis database, detection, existing clips or production model changes. Native-video processor tests and simulated model failures are not real model/GPU accuracy validation.
+
+## 0.16.38 — P0 staged quality-first model comparison
+
+- Diagnostic comparison only: preserve the cached analysis, production classification and clips. Normalize unambiguous lexical aliases (approaching/approach, held/controlled, hands/hand etc.) and retain the complete original description while adapting the legacy 160-character display field. Never invent missing fields, contact frames or actions. Report normalization and validation counts.
+- Independently review ball/keeper visibility, actor/body-part and before/after motion, then classify. Only agree on independently cited contact frames and compatible motion; existing trajectory/pose gates remain mandatory. Missing or inconsistent evidence stays unknown. Raw responses from every stage are retained.
+- Source-local overview plus 6.25, 12.5 and 25 FPS target windows around each phase (integer native frame stride; actual FPS reported; never duplicate frames). Scan the candidate review context at >=5 FPS with full-frame and overlapping native tiles, then native-frame scans around contact hypotheses. Deduplicate observations before trajectory validation. Use the existing YOLO model by default; optionally supply a locally trained football detector with `--vlm-ball-model path/to/weights.pt` (named ball class required). No new trained weights are supplied; actual ball recall requires real-video validation.
+- InternVL video: explicitly letterbox each native input to the model's square patch-aligned vision size, disable further resize and check the actual tensor dimensions to avoid the rectangular pixel-shuffle failure. Native image inputs still use its tiling path; source hashes match, processor pixels can differ.
+- Cosmos: request access at https://huggingface.co/nvidia/Cosmos-Reason2-8B and run `hf auth login` locally. Its profile uses the cached Hugging Face login, reports access-required separately, never saves a token in the repository or report. No permission bypass. GPU compatibility and checkpoint access must be verified by the operator.
+- Recommended first comparison: `--vlm-compare --reclassify-only --vlm-models qwen3-8b qwen35-9b`. Additional models remain selectable; independent stages and dense windows increase runtime substantially. Report at `debug/vlm_model_comparison/run_*/report.json`. Real target GPU and independent recordings remain required before production promotion.
+
+## 0.16.39 — Diagnostic YOLO precision warning fix
+
+- The tiled ball detector reuses the established Ultralytics precision compatibility helper: explicit FP32 via `quantize=32` when supported, otherwise legacy `half=False`. Avoid deprecated arguments on every image tile; retain actual precision, tile sizes, confidence, tracking and classification. Do not globally suppress warnings. A running comparison can finish unchanged; the fix takes effect on the next launch.
+
+## 0.16.40 — P0: independent goalkeeper-relevant game context
+
+- Production analysis with Qwen enabled now runs a second, candidate-independent full-field search over all source files (overlapping 8s windows, 6s stride), including windows with no ball detection, contact or prior candidate. Standalone opponent corners, conceded goals, shots off target, dangerous crosses, active sweeping/angle closing and missed save attempts are eligible; threatening free kicks are configurable. The defended goal must be visually attributable to the selected keeper. No recording-specific labels, filenames or timestamps.
+- Use the existing local Qwen3-VL-8B NF4 adapter for this new pass only (configurable); the contact model and read-only comparison/audit modes remain unchanged. Review 16 full-field frames and independently verify proposed events on fresh samples (24 frames by default, alternate frame/native video mode); require the same category, temporally compatible evidence and valid frame references. Unknown, contradictory, low-confidence or failed reviews are not positive evidence. A negative contact review alone is not a negative game-context review.
+- For an accepted contact candidate with explicit valid visual no-contact evidence, reject as ordinary play only when independent frame/video negatives cover the complete observed action and no overlapping uncertain or relevant situation remains. Don't reject supported contact or an active no-contact event based on proximity alone.
+- Preserve category-specific pre/post context, including build-up to corners and goals; merge related action cores within a source and keep all event labels and absorbed-candidate ancestry. Do not merge unrelated events solely because padded clips overlap. Store original detection snapshots separately; cached reclassification can discover new scenes without tracking again.
+- Record raw decisions, source mappings, processor diagnostics, abstentions, stage failures, and status in `analysis/game_context.json`; report status/counts in CLI and HTML. No video or frame-image dump for the new scan. Qwen disabled and benchmark runs retain their former behavior. Real match and Windows/CUDA validation still required; full-timeline visual inference may materially increase runtime.
+
+
+## v0.16.41 — football-first diagnostic review
+
+Use `analyze VIDEO --output EXISTING --reclassify-only --football-review --qwen-audit-indices 1 16 29` or repeat `--football-range START END` (global seconds). Qwen3-VL-8B reviews overlapping 12-second full-field windows with 24 frames, using cached keeper boxes as optional hints. Four categories: A goal defense, B space defense, C distribution, D set pieces. No contact gate, no new YOLO, no reference labels, no clip or database changes. Raw proposals and timestamps in `debug/football_review/run_*/report.json`; overlapping proposals are not deduplicated and are not verified ground truth. Production pipeline unchanged pending evaluation.
+
+## 0.16.42 — P0: football-first diagnostic quality matrix
+
+- Add nine selectable comparison variants with native video, dense source-local sampling, higher spatial resolution, keeper detail plus full field, evidence-focused prompt/validation, combined inputs and strict same-checkpoint BF16.
+- Report actual input grids, visual tokens, source frame timing, paired hashes, per-selection counts, GPU-memory peaks and explicit partial/load/inference failures. Release model resources between precisions.
+- Preserve the baseline and read-only review contract; no detection, accepted/rejected decisions, clips or production model changes. Real CUDA/video recognition quality still requires validation.
+
+## 0.16.43 — P0: mathematical goalkeeper action review
+
+- Add independent offline `math-review`: frozen original heuristic acceptance/category, original short-gap trajectory baseline, improved motion-continuity/actor-aware control and release hypotheses, and matching previous football-review Qwen proposals in one report.
+- Link short missing-detection fragments by two-sided velocity, size and competing-hypothesis checks; preserve actual observed evidence and gap duration. Require observed approach/controlled motion/release instead of proximity alone. Keep separate field-player direction changes and distinguish abstention from reliable distant-ball evidence.
+- Optional full cached timeline scan and selected-window high-resolution ball redetection, without Qwen, full YOLO person retracking or clip exports. Source boundaries and unchanged production settings remain mandatory. No-contact goals and corners are not evaluated by the new math review.
+
+## 0.16.44 – Global ball trajectory diagnostics
+
+- Add Viterbi-style decoding with two Kalman motion modes, background
+  translation compensation, shoe/static rejection and ambiguity checks.
+- Track possible control through short occlusions and expose original-only
+  proposals, phase history and Qwen comparisons separately.
+- Cache complete native measurements by source, model and frame schedule.
+  Add optional annotated MP4 diagnostics and explicit cache refresh.
+
+## 0.16.45 – Four football categories
+
+- Establish A/B/C/D as permanent product requirements in AGENTS.md.
+- Add per-source interactive pitch calibration, full cached source scans,
+  background, player-lock and perspective filters with separate restart evidence.
+- Add multi-label action proposals, category-specific context, heuristic
+  preservation, optional FFmpeg review clips, diagnostic overlays and
+  comparisons across the entire original snapshot. Production export unchanged.
+
+## 0.16.46 – Wide-angle calibration
+
+- Fit curved goal and field boundaries from visible line samples. Share
+  geometry between the tinted preview, diagnostics, depth and woodwork checks.
+- Allow skipped side markers and retain support for 0.16.45 profiles.
+
+## 0.16.47 – Calibration feedback
+
+- Keep accepted areas visible during corrections. Show live line previews,
+  distinguish the 5.5 m and 16.5 m lines and reject misplaced marks immediately.
+
+## 0.16.48 – Calibration display
+
+- Fit the image to the Windows work area and move prompts, errors and shortcuts
+  onto a dark panel below the video. Preserve normalized calibration coordinates.
+
+## 0.16.49 – Temporal football review
+
+- Connect short direction-consistent fragments and detect reception, control
+  and release. Separate lateral delivery, possible clearance and later catch.
+- Reject partial torso locks in mixed tracks. Add per-category diagnostics
+  for cached and enhanced windows without changing Qwen or production export.
+
+## 0.16.50 – Optional action review
+
+- Recheck heuristic picks and live play, assess keeper releases and set pieces,
+  and infer possible corners from wide entries into crowded areas.
+- Split unrelated actions, connect follow-up play and trim overlapping context.
+  Keep uncertain clips separate and retain the original plan for comparison.
+
+## 0.16.51 – Recall-first score review
+
+- Add per-frame threat, keeper and situation scores, short-contact evidence,
+  additional source-wide search windows, score-based cuts and video diagnostics.
+- Remove corner prompts while retaining legacy profiles and comparison plans.
+
+## 0.16.52 – Keeper continuity and actor-aware score review
+
+- Reject abrupt handovers in live tracking and reconcile observed keeper tracks
+  independently per source in read-only score review. Show original and effective
+  IDs, confidence and reasons in the report and diagnostic videos.
+- Protect short redirects and controlled stops without requiring continued play.
+  Include observed releases in the score and distinguish field clearances and
+  restart setup from independent threats. Keep demoted clips for inspection.
+
+## 0.16.53 – Reactions before score selection
+
+- Scan every source for keeper reactions in crowded areas. Recheck alternative
+  measured paths, including high flights, and score a coherent delivery at 90
+  independently of contact and historical proposals.
+- Keep existing search windows reusable and compare action cores with the
+  last compatible completed score review. Report new, missing, retained and
+  demoted proposals per source.

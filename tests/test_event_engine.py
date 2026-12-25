@@ -57,7 +57,7 @@ def test_possession_bonus_and_explainable_score():
     engine = GoalkeeperEventEngine(cfg(), {"seconds_before": 2, "seconds_after": 2}, 20)
     keeper = person()
     emitted = []
-    for t, x in [(0.0, 300), (0.2, 190), (0.4, 180), (1.0, 180), (1.8, 180), (2.0, 520)]:
+    for t, x in [(0.0, 300), (0.2, 190), (0.4, 180), (0.6, 180), (0.8, 180), (1.0, 180), (1.2, 180), (1.4, 180), (1.6, 180), (1.8, 180), (2.0, 520)]:
         emitted += engine.update(t, keeper, ball(x), 0.9)
     assert emitted
     event = emitted[0]

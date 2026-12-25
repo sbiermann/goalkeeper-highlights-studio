@@ -35,7 +35,26 @@ def parser() -> argparse.ArgumentParser:
     analyze = sub.add_parser("analyze", help="Run the complete analysis pipeline")
     _common(analyze)
     analyze.add_argument("--overwrite", action="store_true")
+    analyze.add_argument("--reassociate-persons", action="store_true", help="Rebuild person IDs from cached boxes during retracking")
+    analyze.add_argument("--retrack-only", action="store_true", help="Replay cached detections without YOLO inference")
+    analyze.add_argument("--reclassify-only", action="store_true", help="Reuse cached detection and regenerate clips")
     analyze.add_argument("--qwen", action=argparse.BooleanOptionalAction, default=None)
+    analyze.add_argument("--qwen-precision", choices=["auto", "4bit", "fp16", "bf16"], help="Exact Qwen CUDA precision; auto retains the configured fallback")
+    analyze.add_argument("--qwen-confirmed-actions", type=Path, help="JSON file of manually labeled action windows; isolated Qwen review")
+    analyze.add_argument("--qwen-input-audit", action="store_true", help="Isolated visual input/prompt A/B on cached detection (BF16 by default)")
+    analyze.add_argument("--qwen-reference-labels", type=Path, help="Confirmed labels for identical snapshot candidates in Qwen evidence audit")
+    analyze.add_argument("--qwen-evidence-audit", action="store_true", help="Isolated P0 ball-track, ROI, resolution and two-stage evidence experiment")
+    analyze.add_argument("--qwen-audit-indices", nargs="+", type=int, help="1-based preclassification candidate numbers for either Qwen audit; default: three distributed visual-review candidates")
+    analyze.add_argument("--football-review", action="store_true", help="Read-only four-category football review of cached candidates or time ranges")
+    analyze.add_argument("--football-range", nargs=2, type=float, action="append", metavar=("START","END"), help="Global seconds; repeat for multiple ranges")
+    analyze.add_argument("--football-variants", nargs="+", choices=["all","baseline","video","dense-6","dense-12","highres","detail","evidence","combined","bf16"], help="Controlled read-only football review variants; default baseline, or use all")
+    analyze.add_argument("--vlm-compare", action="store_true", help="Compare local vision-language checkpoints on identical cached-source frames and native video input")
+    analyze.add_argument("--vlm-frame-count", type=int, choices=[8,12,16], help="Frames per uniform comparison sequence (default: 12)")
+    analyze.add_argument("--vlm-ball-model", help="Optional local football-trained YOLO weights for native tiled diagnostic ball search")
+    analyze.add_argument("--vlm-models", nargs="+", choices=["qwen25-3b","qwen3-4b","qwen3-8b","qwen35-9b","internvl35-8b","cosmos2-8b"], help="Subset of VLM comparison profiles; defaults to all six")
+    analyze.add_argument("--qwen-compare", action="store_true", help="Compare 4-bit/FP16/BF16 on cached detection without exporting clips (requires --reclassify-only)")
+    analyze.add_argument("--qwen-structured-output", action=argparse.BooleanOptionalAction, default=None,
+                         help="Enable/disable constrained JSON generation")
     analyze.add_argument("--max-candidates", type=int)
     analyze.add_argument("--ffmpeg", default="ffmpeg")
     analyze.add_argument("--ffprobe", default="ffprobe")
@@ -54,13 +73,33 @@ def parser() -> argparse.ArgumentParser:
         help="Rebuild only goalkeeper_highlights.mp4 from existing clips; skip detection, classification and clip extraction",
     )
 
+    math_review = sub.add_parser("math-review", help="Compare mathematical ball/action evidence with cached heuristic and Qwen results")
+    math_review.add_argument("video", type=Path, metavar="ANALYSIS_DIR")
+    math_review.add_argument("--indices", nargs="+", type=int, help="1-based snapshot candidates; defaults to Qwen report selection or all candidates")
+    math_review.add_argument("--qwen-report", type=Path, help="Existing football-review report.json; no model inference")
+    math_review.add_argument("--four-categories", action="store_true", help="Scan every cached source for A/B/C/D using saved pitch calibration")
+    math_review.add_argument("--calibrate", action="store_true", help="Mark zones per camera and run --four-categories (requires --source)")
+    math_review.add_argument("--score-review", action="store_true", help="Score each source continuously and search uncovered activity with --source")
+    math_review.add_argument("--action-review", action="store_true", help="Plan clips by action and separate uncertain evidence (implies --four-categories)")
+    math_review.add_argument("--review-clips", action="store_true", help="Export separate proposed clips (requires --four-categories and --source)")
+    math_review.add_argument("--diagnostic-video", action="store_true", help="Render selected trajectory overlays (requires --source)")
+    math_review.add_argument("--refresh-cache", action="store_true", help="Repeat the selected native scans (requires --source)")
+    math_review.add_argument("--full-timeline", action="store_true", help="Also search the entire cached timeline independently of existing candidates")
+    math_review.add_argument("--source", type=Path, help="Optional original source for native tiled ball redetection; no retracking")
+    math_review.add_argument("--ball-model", help="Local ball detector checkpoint for --source (default: yolo11s.pt)")
+
+    debug = sub.add_parser("debug-export", help="Package existing diagnostics without analysis")
+    debug.add_argument("video", type=Path)
+    debug.add_argument("--output", type=Path, help="Existing analysis output directory")
+    debug.add_argument("--compact", action=argparse.BooleanOptionalAction, default=True)
+
     benchmark = sub.add_parser("benchmark", help="Run short, reproducible performance benchmark without clip export")
     _common(benchmark)
     benchmark.add_argument("--duration", type=float, default=300.0)
     benchmark.add_argument("--start", type=float, default=0.0)
     benchmark.add_argument("--baseline", type=Path, help="Path to baseline benchmark.json for before/after diff")
     benchmark.add_argument("--fp16", action=argparse.BooleanOptionalAction, default=False, help="Enable YOLO FP16 for controlled A/B benchmark")
-    benchmark.add_argument("--track-path", choices=["legacy", "optimized"], default="legacy", help="Select model.track execution path for overhead A/B")
+    benchmark.add_argument("--track-path", choices=["legacy", "optimized"], default="legacy", help="Tracking path (optimized is a compatibility alias for the public legacy path)")
     benchmark.add_argument("--decoder-mode", choices=["legacy", "prefetch"], default="prefetch", help="Select OpenCV decoder execution mode for A/B benchmark")
     benchmark.add_argument("--decoder-prefetch-queue-size", type=int, default=4, help="Bounded queue size for decoder prefetch mode")
     benchmark.add_argument("--imgsz", type=int, help="Override YOLO inference image size for benchmark run")
@@ -72,7 +111,7 @@ def parser() -> argparse.ArgumentParser:
 
 
 def _legacy_args(argv: list[str]) -> list[str]:
-    if argv and argv[0] not in {"analyze", "benchmark", "-h", "--help"}:
+    if argv and argv[0] not in {"analyze", "benchmark", "debug-export", "math-review", "-h", "--help"}:
         return ["analyze", *argv]
     return argv
 
@@ -120,6 +159,20 @@ class TerminalProgress:
                 details.append(f"{match.group(1)}/{match.group(2)}")
         elif message.startswith("Füge Highlights"):
             phase = "Gesamtvideo"
+        elif message.startswith("Debug-Export "):
+            phase = "Debug-Export"
+            details.append(message.split(" ", 1)[1])
+        elif message.startswith("Qwen "):
+            phase = "Qwen"
+            details.append(message[5:])
+        elif message.startswith("Spielsituationen "):
+            phase = "Spielszenen"
+            match = re.match(r"Spielsituationen (\d+)% \| (.*)", message)
+            if match:
+                percent = max(0, min(100, int(match.group(1))))
+                filled = int(round(self.width * percent / 100))
+                bar = "█" * filled + "░" * (self.width - filled)
+                details.append(match.group(2))
         elif message.startswith("Klassifiziere"):
             phase = "Auswahl"
         elif message.startswith("Fertig"):
@@ -191,11 +244,44 @@ def _print_summary(summary: dict[str, object]) -> None:
     print(f"  Highlights:          {accepted}")
     print(f"  Verworfen:           {rejected}")
     print(f"  Zusammengeführt:     {merged_candidates}")
+    if summary.get("action_windows_repaired"):
+        print(f"  Aktionsfenster korrigiert: {summary['action_windows_repaired']}")
+    if summary.get("action_windows_source_limited"):
+        print(f"  Durch Quellgrenze begrenzt: {summary['action_windows_source_limited']}")
+
 
     print("\nTorwart")
     print(f"  Identität:           {keeper_label}")
     print(f"  Konfidenz:           {keeper_confidence * 100:.0f} %")
     print(f"  Re-Identifikationen: {keeper_reids}")
+    print(f"  Auswahl:             {summary.get('keeper_selection_mode', '–')}")
+
+    print("\nQwen")
+    print(f"  Status:              {summary.get('qwen_status', 'unknown')}")
+    if summary.get("qwen_effective_mode"):
+        print(f"  Lade-Modus:          {summary['qwen_effective_mode']}")
+    print(f"  Visuelle Prüfungen:  {summary.get('qwen_reviews_completed', 0)}")
+    if "qwen_valid_reviews" in summary:
+        print(f"  Gültig / eindeutig:  {summary['qwen_valid_reviews']} / {summary['qwen_decisive_reviews']}")
+        print(f"  Ungültige Antworten: {summary['qwen_invalid_reviews']}")
+        print(f"  Geänderte Entscheidungen: {summary['qwen_decisions_changed']}")
+        print(f"  Erkannte Generierungsschleifen: {summary['qwen_generation_loops']}")
+        modes = summary.get("qwen_generation_modes", {})
+        print(f"  JSON-Modi:           {modes}")
+    if summary.get("qwen_review_errors"):
+        print(f"  Prüfungsfehler:      {summary['qwen_review_errors']} (siehe Diagnose)")
+
+
+    if "game_context_status" in summary:
+        print("\nTorwartrelevante Spielsituationen")
+        print(f"  Status:              {summary['game_context_status']}")
+        if summary["game_context_status"] != "disabled":
+            print(f"  Suchfenster:         {summary.get('game_context_windows_total', 0)}")
+            print(f"  Highlights:          {summary.get('game_context_highlights', 0)}")
+            print(f"  Zusammengeführt:     {summary.get('game_context_merged_candidates', 0)}")
+            print(f"  Irrelevant verworfen: {len(summary.get('game_context_irrelevant_candidates_rejected', []))}")
+            print(f"  Fensterstatus:       {summary.get('game_context_window_status_counts', {})}")
+            print(f"  Diagnose:            {Path(summary['output']) / 'analysis' / 'game_context.json'}")
 
     print("\nLeistung")
     print(f"  Analysezeit:         {_format_duration(float(summary['analysis_seconds']))}")
@@ -234,6 +320,70 @@ def main() -> int:
         parser().print_help()
         return 2
     video = args.video.expanduser().resolve()
+    if args.command == "math-review":
+        from .math_review import math_review
+        progress = TerminalProgress()
+        try:
+            if args.ball_model and not args.source:
+                raise ValueError("--ball-model requires --source")
+            report = math_review(video, indices=args.indices, qwen_report=args.qwen_report,
+                                 source=args.source, ball_model=args.ball_model or "yolo11s.pt", full_timeline=args.full_timeline,
+                                 diagnostic_video=args.diagnostic_video, refresh_cache=args.refresh_cache,
+                                 four_categories=args.four_categories, calibrate=args.calibrate,
+                                 review_clips=args.review_clips, action_review=args.action_review, score_review=args.score_review,
+                                 progress=progress.update)
+        except Exception as exc:
+            print(f"\nFEHLER: {exc}", file=sys.stderr)
+            return 1
+        finally:
+            progress.close()
+        for scene in report["scenes"]:
+            result = scene["math"]
+            baseline = scene["heuristic"]
+            print(f"  {scene['candidate']:03d}: Heuristik={baseline['accepted']} ({baseline['category']}) | "
+                  f"Mathematik={result['status']}, Aktionen={len(result['actions'])}, "
+                  f"Ball+Keeper={result['usable_coverage']:.1%}")
+            if "math_native" in scene:
+                native = scene["math_native"]
+                print(f"       Native Ball-Suche: {native['status']}, Aktionen={len(native['actions'])}, "
+                      f"Ball+Keeper={native['usable_coverage']:.1%}, Scan={scene['native_search']['status']}")
+            elif "native_search" in scene:
+                print(f"       Native Ball-Suche fehlgeschlagen: {scene['native_search']['error']}")
+            motion = scene.get("global_native",scene["global_cached"])
+            print(f"       Globale Bahn: {motion['status']}, Aktionen={len(motion['actions'])}, "
+                  f"Original separat={len(motion['preserved_original_actions'])}, "
+                  f"Cache-Treffer={scene.get('native_search',{}).get('cache_hit',False)}")
+            if "video_error" in scene:
+                print(f"       Video: {scene['video_error']}",file=sys.stderr)
+        if "football" in report:
+            print("A/B/C/D – Vorschläge je Kategorie:",report["football"]["counts"])
+        if args.score_review:
+            sources = report["football"]["sources"]
+            clips = [g for src in sources for g in src["proposals"]]
+            print(f"Score-Review: {len(clips)} Clips, davon {sum(g['score_only'] for g in clips)} zusätzlich")
+            previous = report["football"].get("previous_review", {})
+            if previous.get("status") == "compared":
+                missing = sum(g["status"] == "missing" for g in previous["lost"])
+                print(f"Vergleich: {len(previous['added'])} neu, "
+                      f"{len(previous['lost']) - missing} zurückgestellt, {missing} entfallen")
+            else:
+                print("Kein vergleichbarer früherer Score-Review vorhanden.")
+        print(f"Mathematik-Report: {report['report']}")
+        return int(report["status"]!="completed")
+    if args.command == "debug-export":
+        from .diagnostics import export_split_debug_archives
+        output = args.output.expanduser().resolve() if args.output else (video if (video / "debug").is_dir() else video.with_name(video.stem + "_goalkeeper_highlights"))
+        progress = TerminalProgress()
+        try:
+            archives = export_split_debug_archives(output, compact=args.compact, progress=lambda i,n: progress.update(i/max(1,n), f"Debug-Export {i}/{n}"))
+        except Exception as exc:
+            print(f"\nFEHLER: {exc}", file=sys.stderr)
+            return 1
+        finally:
+            progress.close()
+        for archive in archives:
+            print(f"Debug-ZIP: {archive} ({archive.stat().st_size / 1_000_000:.1f} MB)")
+        return 0
     if not video.exists():
         print(f"Source not found: {video}", file=sys.stderr)
         return 2
@@ -291,8 +441,67 @@ def main() -> int:
             if isinstance(diff, dict):
                 print(f"  Diff zur Baseline: {diff.get('improvement_percent', 0.0):.2f}%")
         else:
+            if (args.football_range or args.football_variants) and not args.football_review:
+                raise ValueError("--football-range and --football-variants require --football-review")
+            if args.football_review:
+                if (not args.reclassify_only or args.overwrite or args.retrack_only or args.rebuild_highlights_only
+                        or args.duration is not None or args.only_last_source or args.qwen is False
+                        or args.qwen_compare or args.qwen_input_audit or args.qwen_evidence_audit or args.vlm_compare
+                        or args.qwen_confirmed_actions or args.qwen_reference_labels or args.reassociate_persons
+                        or args.qwen_precision is not None or args.qwen_structured_output is not None
+                        or args.vlm_models or args.vlm_frame_count is not None or args.vlm_ball_model):
+                    raise ValueError("--football-review requires isolated --reclassify-only")
+                from .football_review import football_review
+                progress = TerminalProgress()
+                try:
+                    report = football_review(video, output, cfg, indices=args.qwen_audit_indices,
+                        ranges=args.football_range, variants=args.football_variants, ffmpeg=args.ffmpeg, ffprobe=args.ffprobe, progress=progress.update)
+                finally:
+                    progress.close()
+                print(f"Football review: {report['status']} — {report['report']}")
+                for name, result in report["variants"].items():
+                    counts = result.get("counts", {})
+                    print(f"  {name}: {result['status']} | highlights={counts.get('highlight', 0)}, "
+                          f"none={counts.get('none', 0)}, unknown={counts.get('unknown', 0)}")
+                return int(report["status"] != "completed")
+            if sum((args.qwen_input_audit,args.qwen_evidence_audit,args.vlm_compare))>1:
+                raise ValueError("Choose only one visual audit")
+            if (args.vlm_models or args.vlm_frame_count is not None or args.vlm_ball_model) and not args.vlm_compare:
+                raise ValueError("VLM model, frame-count and ball-model options require --vlm-compare")
+            if args.vlm_compare and (not args.reclassify_only or args.qwen_precision is not None
+                    or args.qwen_confirmed_actions or args.reassociate_persons):
+                raise ValueError("--vlm-compare requires --reclassify-only and controls its own model precision")
+            if args.qwen_reference_labels and (not (args.qwen_evidence_audit or args.vlm_compare) or args.qwen_confirmed_actions):
+                raise ValueError("--qwen-reference-labels requires --qwen-evidence-audit or --vlm-compare without --qwen-confirmed-actions")
+            if args.qwen_audit_indices is not None and not (args.qwen_input_audit or args.qwen_evidence_audit or args.vlm_compare):
+                raise ValueError("--qwen-audit-indices requires a Qwen audit")
+            if (args.qwen_input_audit or args.qwen_evidence_audit or args.vlm_compare) and (args.qwen_compare or args.overwrite or args.qwen is False
+                    or args.retrack_only or args.rebuild_highlights_only or args.duration is not None
+                    or args.only_last_source or args.qwen_structured_output is not None):
+                raise ValueError("Qwen input audit is isolated and controls its own output constraints")
+            if args.qwen_confirmed_actions and (args.qwen_compare or args.overwrite or args.qwen is False
+                    or args.retrack_only or args.rebuild_highlights_only or args.duration is not None):
+                raise ValueError("Confirmed-action review is isolated; do not combine with other execution modes")
+            if args.reassociate_persons and not args.retrack_only:
+                raise ValueError("--reassociate-persons requires --retrack-only")
+            if args.retrack_only:
+                cfg.setdefault("runtime", {})["reassociate_persons"] = args.reassociate_persons
+                if args.reclassify_only or args.overwrite or args.rebuild_highlights_only or args.duration is not None:
+                    raise ValueError("--retrack-only requires a complete existing analysis")
+                cfg.setdefault("runtime", {})["retrack_only"] = True
+            if args.reclassify_only and (args.overwrite or args.rebuild_highlights_only or args.duration is not None):
+                raise ValueError("--reclassify-only requires an existing full analysis and cannot be combined with overwrite, duration or rebuild")
+            if args.reclassify_only:
+                cfg.setdefault("runtime", {})["reclassify_only"] = True
             if args.qwen is not None:
                 cfg["qwen"]["enabled"] = args.qwen
+            if args.qwen_precision is not None:
+                cfg["qwen"]["precision"] = args.qwen_precision
+            if args.qwen_structured_output is not None:
+                cfg["qwen"]["structured_output"] = args.qwen_structured_output
+            if args.qwen_compare and (not args.reclassify_only or args.qwen is False or args.qwen_precision is not None):
+                raise ValueError("--qwen-compare requires --reclassify-only, without --no-qwen or --qwen-precision")
+
             if args.max_candidates is not None:
                 cfg["clips"]["max_candidates"] = max(0, args.max_candidates)
             if args.profiling is not None:
@@ -325,6 +534,66 @@ def main() -> int:
                 for index, source_file in enumerate(ordered_sources, 1):
                     print(f"  {index}. {source_file.name}")
                 print()
+
+            if args.vlm_compare:
+                from .vlm_compare import compare_models
+                progress = TerminalProgress()
+                try:
+                    comparison=compare_models(video,output,cfg,models=args.vlm_models,indices=args.qwen_audit_indices,
+                        references=args.qwen_reference_labels,frame_count=args.vlm_frame_count or 12,ball_model=args.vlm_ball_model,ffmpeg=args.ffmpeg,ffprobe=args.ffprobe,progress=progress.update)
+                finally:
+                    progress.close()
+                print(f"VLM Model Comparison: {comparison['status']} — {comparison['report']}")
+                return int(comparison["status"]!="completed")
+
+            if args.qwen_evidence_audit:
+                from .qwen_evidence_audit import audit_evidence
+                progress = TerminalProgress()
+                try:
+                    audit = audit_evidence(video, output, cfg, indices=args.qwen_audit_indices,
+                                           labels=args.qwen_confirmed_actions, references=args.qwen_reference_labels,
+                                           ffmpeg=args.ffmpeg, ffprobe=args.ffprobe, progress=progress.update)
+                finally:
+                    progress.close()
+                print(f"Qwen Evidence Audit: {audit['status']} — {audit['report']}")
+                for archive in audit["archives"]:
+                    print(f"Audit-ZIP: {archive}")
+                return int(audit["status"] != "completed")
+
+            if args.qwen_input_audit:
+                from .qwen_input_audit import audit_qwen
+                progress = TerminalProgress()
+                try:
+                    audit = audit_qwen(video, output, cfg, indices=args.qwen_audit_indices,
+                                      labels=args.qwen_confirmed_actions, ffmpeg=args.ffmpeg, ffprobe=args.ffprobe,
+                                      progress=progress.update)
+                finally:
+                    progress.close()
+                print(f"Qwen Input Audit: {audit['status']} — {audit['archive']}")
+                return int(audit["status"] != "completed")
+
+            if args.qwen_confirmed_actions:
+                if args.qwen_compare or args.overwrite or args.qwen is False or args.retrack_only or args.rebuild_highlights_only:
+                    raise ValueError("Confirmed-action review is isolated; do not combine with other execution modes")
+                from .qwen_manual import review_confirmed_actions
+                report = review_confirmed_actions(video, output, cfg, args.qwen_confirmed_actions, args.ffmpeg, args.ffprobe)
+                print(f"Confirmed-action review: {report}")
+                return 0
+
+            if args.qwen_compare:
+                from .qwen_compare import compare_qwen
+                progress = TerminalProgress()
+                try:
+                    comparison = compare_qwen(video, output, cfg, args.ffmpeg, args.ffprobe, progress.update)
+                finally:
+                    progress.close()
+                for mode, result in comparison["modes"].items():
+                    stats = result.get("stats", {})
+                    print(f"{mode}: {result['status']}; valid={stats.get('qwen_valid_reviews', 0)}, "
+                          f"decisive={stats.get('qwen_decisive_reviews', 0)}, changes={stats.get('qwen_decisions_changed', 0)}")
+                print(f"Vergleich: {output / 'analysis' / 'qwen_precision_comparison.json'}")
+                return int(any(result["status"] in {"load_failed", "failed", "review_errors"}
+                               for result in comparison["modes"].values()))
 
             terminal_progress = None if args.verbose else TerminalProgress()
             progress = terminal_progress.update if terminal_progress else None

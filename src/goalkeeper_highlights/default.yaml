@@ -17,6 +17,19 @@ yolo:
   half: false
 
 keeper:
+  # manual_first selects on the first frame with person detections; automatic modes remain available.
+  selection_mode: manual_first
+  force_manual_reselection: false
+  clothing_min_part_similarity: 0.55
+  clothing_minimum_height: 48
+  clothing_unknown_grace_seconds: 5.0
+  # Only an already confirmed, spatially continuous track may use this grace.
+  clothing_fluctuation_grace_seconds: 0.75
+  clothing_fluctuation_min_similarity: 0.40
+  clothing_grace_min_continuity: 0.90
+  # Including the immutable recording anchor; learn only confirmed full outfits.
+  clothing_reference_count: 6
+  clothing_reference_admission_min: 0.55
   # Version 0.13.10 keeps collecting evidence when a recording starts after a
   # break and the goalkeeper is temporarily far away from the goal.
   automatic_initial_detection: true
@@ -113,6 +126,25 @@ keeper:
   # similarity to the initially selected shirt 10%.
 
 clips:
+  action_localization:
+    enabled: true
+    minimum_ball_confidence: 0.28
+    maximum_contact_distance: 0.45
+    minimum_keeper_motion: 0.15
+    minimum_ball_motion: 0.4
+    maximum_observation_gap: 0.5
+    minimum_evidence_frames: 2
+    activity_gap_seconds: 1.0
+    continuation_search_seconds: 6.0
+    pre_seconds: 5.0
+    post_seconds: 5.0
+    save_post_seconds: 6.0
+  compact_action_windows:
+    enabled: true
+    max_possession_seconds: 2.0
+    max_action_seconds: 16.0
+    pre_seconds: 3.0
+    post_seconds: 3.0
   # 0.13 plans clip boundaries from the observed beginning and end of the
   # goalkeeper action. These values are context margins, not fixed windows
   # around the trigger frame.
@@ -304,17 +336,51 @@ highlights_complete:
     font_size: 72
 
 qwen:
+  cleanup_interval: 8
   enabled: false
   model: Qwen/Qwen2.5-VL-3B-Instruct
+  audit_pose_model: yolo11s-pose.pt  # evidence audit only; local COCO pose inference
   frames_per_candidate: 8
   minimum_confidence: 0.55
   minimum_quality_score: 0.48
   keep_all_candidates: false
-  use_4bit: true
+  allow_defending_corners: true
+  use_4bit: true  # auto: BF16, then 4-bit, then FP16
+  precision: auto
+  structured_output: true
+  max_new_tokens: 220
+  # Independent full-field visual pass, active with --qwen.
+  game_context:
+    enabled: true
+    model: qwen3-8b
+    window_seconds: 8.0
+    stride_seconds: 6.0
+    frame_count: 16
+    verification_frame_count: 24
+    minimum_confidence: 0.65
+    event_time_tolerance_seconds: 1.5
+    related_action_gap_seconds: 1.0
+    categories:
+      - goal_conceded
+      - corner_kick
+      - shot_off_target
+      - dangerous_cross
+      - sweep_or_one_on_one
+      - failed_save_attempt
+      # - defending_free_kick
+    context_seconds:
+      goal_conceded: {pre: 10.0, post: 8.0}
+      corner_kick: {pre: 10.0, post: 10.0}
+      shot_off_target: {pre: 7.0, post: 5.0}
+      dangerous_cross: {pre: 8.0, post: 7.0}
+      sweep_or_one_on_one: {pre: 6.0, post: 5.0}
+      failed_save_attempt: {pre: 7.0, post: 6.0}
+      defending_free_kick: {pre: 10.0, post: 8.0}
   routing:
     enabled: true
     high_threshold: 0.85
     low_threshold: 0.15
+    review_borderline_rejections: true
     retry_enabled: true
     retry_min_confidence: 0.40
     retry_max_confidence: 0.70
@@ -322,12 +388,15 @@ qwen:
     retry_context_before: 2.0
     retry_context_after: 2.0
     recovery_force_medium: true
+    review_uncertain_events: true
+    review_recovery_min_score: 0.25
     recovery_retry_min_confidence: 0.30
     short_action_motion_threshold: 0.30
     debug_decisions: false
 
 runtime:
   verbose_console: false
+  # The old optimized value remains accepted but uses the same public API.
   track_execution_mode: legacy
   decoder_execution_mode: prefetch
   decoder_prefetch_queue_size: 4
@@ -412,6 +481,8 @@ event_engine:
 # It does not alter acceptance or classification decisions.
 diagnostics:
   # Optional seconds of combined video for focused troubleshooting.
+  minimum_person_detection_fraction: 0.10
+  maximum_no_person_gap_seconds: 15.0
   keeper_identity_trace_centers: []
   keeper_identity_trace_radius_seconds: 15.0
   enabled: true

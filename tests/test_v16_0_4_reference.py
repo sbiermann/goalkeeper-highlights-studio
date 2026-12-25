@@ -11,7 +11,7 @@ def test_reference_updates_only_after_confirmed_handover(monkeypatch):
     current = np.ones((8, 8), dtype=np.float32)
     identity.reference_hist = initial.copy()
     monkeypatch.setattr(identity, "_score_all", lambda *_: [(0.9, new, {"reference_colour": .9, "continuity": .9})])
-    monkeypatch.setattr("goalkeeper_highlights.detection._appearance_histogram", lambda *_: current.copy())
+    monkeypatch.setattr("goalkeeper_highlights.keeper_identity._appearance_histogram", lambda *_: current.copy())
     assert identity.match(frame, [new], 1.0) is None
     assert np.array_equal(identity.reference_hist, initial)
     result = identity.match(frame, [new], 2.0)

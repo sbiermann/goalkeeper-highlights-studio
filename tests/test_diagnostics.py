@@ -42,3 +42,21 @@ def test_candidate_decision_path_is_written(tmp_path: Path):
     data = json.loads((tmp_path / "debug" / "all_candidates.json").read_text())
     assert data[0]["decision_path"]["routing"] == "MEDIUM"
     assert data[0]["decision_path"]["qwen_first_pass"] is True
+
+
+def test_debug_package_exports_keeper_identity_provenance(tmp_path):
+    import csv
+    from goalkeeper_highlights.store import AnalysisStore
+
+    store = AnalysisStore(tmp_path / "analysis.sqlite3")
+    try:
+        store.append_frames([(0, 0., 0, 0, 0, None, "unknown", 0., "bootstrap_pending", None)])
+        archive = create_debug_package(tmp_path, [], {}, {}, {"diagnostics": {}}, store)
+        with zipfile.ZipFile(archive) as zf:
+            rows = list(csv.DictReader(zf.read("debug/keeper_identity_timeline.csv").decode("utf-8-sig").splitlines()))
+        assert rows[0]["keeper_identity_status"] == "unknown"
+        assert rows[0]["keeper_identity_reason"] == "bootstrap_pending"
+        assert float(rows[0]["keeper_identity_confidence"]) == 0.
+        assert "keeper_logical_id" in rows[0]
+    finally:
+        store.connection.close()

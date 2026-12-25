@@ -8,6 +8,7 @@ import cv2
 import numpy as np
 
 from .models import Box
+from .keeper_appearance import _appearance_histogram
 
 
 def _torso_histogram(frame: np.ndarray, box: Box) -> np.ndarray | None:
@@ -52,6 +53,7 @@ def _rect_score(box: Box, width: int, height: int, regions: list[list[float]], f
 class TrackEvidence:
     track_id: int
     observations: int = 0
+    segment_id: int = 0
     first_timestamp: float = 0.0
     last_timestamp: float = 0.0
     area_sum: float = 0.0
@@ -89,6 +91,9 @@ class AutomaticGoalkeeperDetector:
         self.cfg, self.width, self.height = cfg, width, height
         self.tracks: dict[int, TrackEvidence] = {}
         self.rank_history: list[dict[str, Any]] = []
+        self.selected_profile: np.ndarray | None = None
+        self.active_segments: dict[int, int] = {}
+        self.segment_splits = 0
 
     def observe(self, frame: np.ndarray, persons: list[Box], balls: list[Box], timestamp: float) -> None:
         regions = self.cfg.get("goal_regions") or [self.cfg.get("goal_roi", [0, 0, 1, 1])]
@@ -96,8 +101,24 @@ class AutomaticGoalkeeperDetector:
         for box in persons:
             if box.track_id is None:
                 continue
-            hist = _torso_histogram(frame, box)
-            e = self.tracks.setdefault(box.track_id, TrackEvidence(track_id=box.track_id, first_timestamp=timestamp))
+            hist = _appearance_histogram(frame, box)
+            segment = self.active_segments.get(box.track_id)
+            e = self.tracks.get(segment) if segment is not None else None
+            if e is not None:
+                gap = timestamp - e.last_timestamp
+                displacement = math.dist(box.center, e.last_box.center) / max(1., box.diagonal, e.last_box.diagonal)
+                appearance = self._mean_hist(e)
+                if (gap > float(self.cfg.get("bootstrap_segment_max_gap_seconds", 1.0))
+                        or displacement > 0.6 + 4.0 * max(0., gap)
+                        or (hist is not None and appearance is not None
+                            and _hist_distance(hist, appearance) > float(self.cfg.get("bootstrap_segment_max_hist_distance", .55)))):
+                    e = None
+                    self.segment_splits += 1
+            if e is None:
+                segment = len(self.tracks) + 1
+                e = TrackEvidence(track_id=box.track_id, segment_id=segment, first_timestamp=timestamp)
+                self.tracks[segment] = e
+                self.active_segments[box.track_id] = segment
             e.observations += 1
             e.last_timestamp = timestamp
             e.area_sum += box.area / max(1.0, self.width * self.height)
@@ -128,8 +149,12 @@ class AutomaticGoalkeeperDetector:
                 e.vertical_movement_sum += abs(dy)
             e.last_center, e.last_box, e.last_frame = box.center, box, frame.copy()
             e.confidence_sum += box.confidence
-            if hist is not None and len(e.histograms) < int(self.cfg.get("bootstrap_histogram_samples", 30)):
-                e.histograms.append(hist)
+            if hist is not None and box.confidence >= .55:
+                limit = max(3, int(self.cfg.get('bootstrap_histogram_samples', 30)))
+                if len(e.histograms) < limit:
+                    e.histograms.append(hist)
+                else:
+                    e.histograms[(e.observations - 1) % limit] = hist
             for ball in balls:
                 bx, by = ball.center
                 dx, dy = max(box.x1-bx, 0.0, bx-box.x2), max(box.y1-by, 0.0, by-box.y2)
@@ -148,7 +173,7 @@ class AutomaticGoalkeeperDetector:
     def _clusters(self, eligible: list[TrackEvidence]) -> list[list[TrackEvidence]]:
         threshold = float(self.cfg.get("bootstrap_identity_hist_distance", .30))
         max_gap = float(self.cfg.get("bootstrap_identity_max_gap_seconds", 18.0))
-        means = {e.track_id: self._mean_hist(e) for e in eligible}
+        means = {e.segment_id: self._mean_hist(e) for e in eligible}
         clusters: list[list[TrackEvidence]] = []
         for e in sorted(eligible, key=lambda x: (x.first_timestamp, x.track_id)):
             best_cluster, best_distance = None, 9.0
@@ -159,7 +184,7 @@ class AutomaticGoalkeeperDetector:
                 overlap_tolerance = float(self.cfg.get("bootstrap_identity_overlap_tolerance_seconds", .5))
                 temporal_ok = (e.first_timestamp >= latest.last_timestamp - overlap_tolerance
                                and e.first_timestamp <= latest.last_timestamp + max_gap)
-                distance = min(_hist_distance(means[e.track_id], means[m.track_id]) for m in cluster)
+                distance = max(_hist_distance(means[e.segment_id], means[m.segment_id]) for m in cluster)
                 if temporal_ok and distance < threshold and distance < best_distance:
                     best_cluster, best_distance = cluster, distance
             if best_cluster is None:
@@ -171,13 +196,14 @@ class AutomaticGoalkeeperDetector:
     def rank(self) -> list[dict[str, Any]]:
         minimum = max(1, int(self.cfg.get("bootstrap_min_observations", 4)))
         eligible = [e for e in self.tracks.values() if e.observations >= minimum]
-        means = {e.track_id: self._mean_hist(e) for e in eligible}
+        means = {e.segment_id: self._mean_hist(e) for e in eligible}
         rows: list[dict[str, Any]] = []
         for cluster_index, cluster in enumerate(self._clusters(eligible), 1):
             n = max(1, sum(e.observations for e in cluster))
             member_ids = [e.track_id for e in cluster]
-            peer_hists = [means[e.track_id] for e in eligible if e.track_id not in member_ids]
-            cluster_hist = next((means[e.track_id] for e in cluster if means[e.track_id] is not None), None)
+            member_segments = [e.segment_id for e in cluster]
+            peer_hists = [means[e.segment_id] for e in eligible if e.segment_id not in member_segments]
+            cluster_hist = next((means[e.segment_id] for e in cluster if means[e.segment_id] is not None), None)
             peers = sorted(_hist_distance(cluster_hist, p) for p in peer_hists)
             shirt_uniqueness = min(1.0, (float(np.median(peers[:5])) if peers else .35) / .65)
             goal_area = min(1.0, sum(e.goal_area_sum for e in cluster) / n)
@@ -217,7 +243,7 @@ class AutomaticGoalkeeperDetector:
             latest = max(cluster, key=lambda x: x.last_timestamp)
             rows.append({
                 "logical_identity_id": f"keeper-candidate-{cluster_index:03d}", "track_id": latest.track_id,
-                "member_track_ids": member_ids, "score": max(0.0, min(1.0, score)),
+                "member_track_ids": member_ids, "segment_id": latest.segment_id, "member_segment_ids": member_segments, "score": max(0.0, min(1.0, score)),
                 "shirt_uniqueness": shirt_uniqueness, "camera_proximity": camera_proximity,
                 "goal_area": goal_area, "center_corridor": center_corridor, "isolation": isolation,
                 "depth_stability": depth_stability, "horizontal_patrol": patrol,
@@ -245,9 +271,9 @@ class AutomaticGoalkeeperDetector:
             min_confidence = float(self.cfg.get("bootstrap_restart_min_confidence", min_confidence))
             min_margin = float(self.cfg.get("bootstrap_restart_min_margin", min_margin))
         selected = best["score"] >= float(self.cfg.get("bootstrap_min_score", .50)) and confidence >= min_confidence and margin >= min_margin
-        evidence = self.tracks[int(best["track_id"])]
+        evidence = self.tracks[int(best.get("segment_id", best["track_id"]))]
         result = {
-            "selected": selected, "keeper_label": "Keeper #1", "selected_track_id": int(best["track_id"]) if selected else None,
+            "segment_splits": self.segment_splits, "selected": selected, "keeper_label": "Keeper #1", "selected_track_id": int(best["track_id"]) if selected else None,
             "logical_identity_id": best.get("logical_identity_id", f"keeper-candidate-track-{best['track_id']}"),
             "member_track_ids": best.get("member_track_ids", [best["track_id"]]),
             "score": best["score"], "confidence": confidence, "margin_to_second": margin,
@@ -263,4 +289,23 @@ class AutomaticGoalkeeperDetector:
             "strategy": "whole_game_logical_identity_evidence",
             "selection_failure_reason": "" if selected else ("insufficient_margin" if margin < float(self.cfg.get("bootstrap_min_margin", .035)) else "insufficient_confidence"),
         }
+        self.selected_profile = None
+        if selected:
+            samples = [h for segment in best["member_segment_ids"]
+                       for h in self.tracks[segment].histograms]
+            if samples:
+                medoid = min(samples, key=lambda h: sum(_hist_distance(h, other) for other in samples))
+                inliers = [h for h in samples if _hist_distance(h, medoid) <= .30]
+            else:
+                inliers = []
+            minimum = max(3, int(self.cfg.get("bootstrap_anchor_min_samples", 3)))
+            if len(inliers) >= minimum and len(inliers) >= .7 * len(samples):
+                self.selected_profile = np.mean(np.stack(inliers), axis=0).astype(np.float32)
+            else:
+                selected = False
+                result.update(selected=False, selected_track_id=None,
+                              automatic_selection_deferred=True, selection_confirmed_at=None,
+                              selection_failure_reason="inconsistent_anchor_samples")
+            result["anchor_samples"] = len(samples)
+            result["anchor_inliers"] = len(inliers)
         return (evidence.last_box if selected else None), (evidence.last_frame if selected else None), result
