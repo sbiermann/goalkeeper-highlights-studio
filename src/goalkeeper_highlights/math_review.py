@@ -396,6 +396,9 @@ def math_review(output: Path, *, indices: list[int] | None = None,
             from . import football_math as football
             from .pitch import calibration
             pitches = calibration(output,payload,store,calibrate)
+        if score_review:
+            from .review_identity import prepare
+            identity_reports = prepare(store, manifest.files)
         parent = output/"debug"/"math_review"
         parent.mkdir(parents=True,exist_ok=True)
         root = Path(mkdtemp(prefix="run_",dir=parent))
@@ -509,6 +512,7 @@ def math_review(output: Path, *, indices: list[int] | None = None,
                 source_scenes = [s for s in report["scenes"] if s["source"] == item.path]
                 if score_review:
                     from . import highlight_score as scoring
+                    scan["identity_review"] = identity_reports[item.path]
                     pitch = pitches[item.path]
                     scores, contacts = scoring.score(samples,pitch,scan)
                     overlay_path = {r["time"]:r for r in scan["motion"]["path"]}
@@ -544,24 +548,31 @@ def math_review(output: Path, *, indices: list[int] | None = None,
                     scan["baseline_proposals"] = proposals
                     proposals, uncertain, held = plan_actions(
                         events, proposals, source_scenes,
-                        scan, samples, pitches[item.path], lo, hi)
+                        scan, samples, pitches[item.path], lo, hi,
+                        verified_releases=contacts if score_review else None)
                     scan.update(uncertain=uncertain, held_events=held)
                 if score_review:
                     scan["action_proposals"]=proposals
+                    from .review_context import select
                     events.extend(contacts)
                     proposals=scoring.edit(scores,events,proposals,lo,hi)
                     uncertain=[u for u in uncertain if not any(
                         p["start"]<=u["end"] and p["end"]>=u["start"] for p in proposals)]
+                    proposals, demoted = select(proposals, samples, pitch, scores,
+                        [scan] + [s["football_native"] for s in source_scenes if "football_native" in s])
+                    uncertain.extend(demoted)
                     scan.update(uncertain=uncertain,score_columns=["time","danger","keeper","situation","score"],
                                 score_timeline=list(scores.values()))
                     if diagnostic_video:
                         from .math_native import render
-                        for number,g in enumerate(proposals,1):
-                            clip=root/f"score_{len(sources)+1:02d}_{number:03d}.mp4"
+                        for number,g in enumerate(proposals+uncertain,1):
+                            prefix = "score" if number <= len(proposals) else "uncertain"
+                            clip=root/f"{prefix}_{len(sources)+1:02d}_{number:03d}.mp4"
                             stamps=[t for t in scores if g["clip_start"]<=t<g["clip_end"]]
                             try:
                                 render(clip,item,stamps,observed,scan["motion"],store,pitch=pitch,
-                                       football={**scan,"motion":{"path":list(overlay_path.values())},"events":events},scores=scores)
+                                       football={**scan,"motion":{"path":list(overlay_path.values())},"events":events,
+                                                 "selection_reason":g.get("selection_reason",g.get("reason",""))},scores=scores)
                                 g["diagnostic_video"]=str(clip)
                             except Exception as exc:
                                 clip.unlink(missing_ok=True)

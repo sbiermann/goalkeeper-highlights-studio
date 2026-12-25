@@ -54,7 +54,7 @@ def evidence(rows, lookup, pitch):
     return near, inside, release, valid
 
 
-def plan_actions(events, baseline, scenes, scan, samples, pitch, lo, hi):
+def plan_actions(events, baseline, scenes, scan, samples, pitch, lo, hi, *, verified_releases=None):
     lookup = {f.time: f for f in samples}
     paths = []
     for analysis in [scan] + [s["football_native"] for s in scenes if "football_native" in s]:
@@ -87,7 +87,8 @@ def plan_actions(events, baseline, scenes, scan, samples, pitch, lo, hi):
             continue
         near, _, release, _ = evidence(local(t - 3, t + 3), lookup, pitch)
         if release:
-            pool.append(event("C", "observed_release", near[0], release[1], release=release[0]))
+            observed = event("C", "observed_release", near[0], release[1], release=release[0])
+            pool.append(observed)
     for e in sorted(pool, key=lambda z: z["start"]):
         a, b = e["start"], e["end"]
         k = e["kind"]
@@ -193,6 +194,8 @@ def plan_actions(events, baseline, scenes, scan, samples, pitch, lo, hi):
         ):
             hold(e, "delivery_without_sustained_entry")
             continue
+        if verified_releases is not None and k == "observed_release":
+            verified_releases.append(e)
         proposals.append(e)
     groups = []
     for e in sorted(proposals, key=lambda z: z["start"]):

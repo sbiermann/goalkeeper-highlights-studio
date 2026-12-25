@@ -8,7 +8,17 @@ Goalkeeper Highlights Studio analyzes football video from a fixed camera behind 
 - Prioritize finding every relevant action by the selected goalkeeper. Accept
   extra review candidates when uncertain. Category confidence, a Qwen verdict
   and historical candidate membership must never be prerequisites for selection.
-- Every supported in-play touch matters anywhere on the pitch. Weight catching,
+- Preserve sport-specific technique even after a whistle. An observed
+  reception, save or immediate pass needs no subsequent live play. Merely
+  checking a stationary ball does not establish a sporting action.
+- Separate a field player's clearance from the later restart. A wall or a
+  crowd entering the box alone is setup. Look for an executed delivery or
+  independent threat. Retain doubtful exclusions in the review output.
+- Protect an established keeper against abrupt changes in position and apparent
+  size. Reconcile cached identities per source, using observed boxes only.
+  Use the same assignment for measurements, scoring and diagnostics. Keep
+  original IDs and reasons auditable and the analysis database read-only.
+- Every supported touch matters anywhere on the pitch. Weight catching,
   picking up, receiving, clearing and passing highly even beyond the penalty
   area. A direct pass needs no minimum possession time. Keep approach, contact
   and follow-through. Distinguish genuine velocity changes from mere proximity.

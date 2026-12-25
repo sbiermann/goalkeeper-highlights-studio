@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from collections import Counter, defaultdict
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from itertools import groupby
 
 import numpy as np
@@ -88,6 +88,8 @@ class Frame:
     keeper: Point | None
     height: float
     others: list[Point]
+    other_heights: list[float] = field(default_factory=list)
+    track_id: int | None = None
 
 
 def frames(store, start: float, end: float) -> list[Frame]:
@@ -102,15 +104,20 @@ def frames(store, start: float, end: float) -> list[Frame]:
     result = []
     for t, group in groupby(rows, lambda r: r[0]):
         frame = Frame(t, None, 0.0, [])
+        decision = getattr(store, "review_identity", {}).get(t)
         for _, kid, status, tid, a, b, c, d in group:
             if a is None or d <= b or c <= a:
                 continue
             foot = ((a + c) / 2, d)
+            if decision is not None:
+                kid, status = decision.track, "confirmed"
             if kid is not None and tid == kid:
                 if frame.keeper is None and status in ("confirmed", "legacy"):
                     frame.keeper, frame.height = foot, d - b
+                    frame.track_id = tid
             else:
                 frame.others.append(foot)
+                frame.other_heights.append(d-b)
         result.append(frame)
     return result
 

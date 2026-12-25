@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import cv2
 
 from .football_math import event
+from .review_context import segments, quick_touches
 
 
 # Records: time, threat, keeper, situation, winning score
@@ -33,7 +34,7 @@ def score(samples, pitch, analysis):
             boost(scores, f.time, 3, 20)
         if last and crowd[f.time] >= 5 and crowd[f.time] >= crowd[last.time] + 2:
             boost(scores, f.time, 3, 40)
-        if last and f.keeper and last.keeper and 0 < f.time - last.time < 0.55:
+        if last and f.keeper and last.keeper and f.track_id == last.track_id and 0 < f.time - last.time < 0.55:
             run = dist(last.keeper, f.keeper) / max(1, f.height)
             if run > 0.4 or (last.height > 0 and f.height < 0.68 * last.height):
                 boost(scores, f.time, 2, 40)
@@ -100,7 +101,7 @@ def score(samples, pitch, analysis):
                 boost(scores, t, 2, 40)
             if moving and scores[t][2] >= 40 and d < 1.3:
                 old = lookup[chain[0][0]]
-                if old.keeper and dist(old.keeper, q) - dist(f.keeper, q) > 0.18 * h:
+                if old.keeper and old.track_id == f.track_id and dist(old.keeper, q) - dist(f.keeper, q) > 0.18 * h:
                     boost(scores, t, 2, 75)
         boost(scores, t, 1, int(min(100, risk) if moving else max(0, min(24, risk - 20))))
     # Reuse control with observed arrival even when no subtype was assigned.
@@ -114,7 +115,7 @@ def score(samples, pitch, analysis):
         if action["kind"] == "direction_change_near_keeper":
             kind = "direct_touch_candidate" if feet else "save_candidate"
         contacts.append(event("C" if feet else "B", kind, action["start"], action["end"]))
-    # Test the measured vertex at the keeper, even across a tracker reset.
+    # Test the measured vertex at the keeper, within one observed track.
     path = motion["path"]
     for i, r in enumerate(path):
         t = r["time"]
@@ -140,6 +141,11 @@ def score(samples, pitch, analysis):
         outgoing = dist(b, q)
         if min(incoming, outgoing) < 0.14 * h or max(incoming, outgoing) > 2 * h:
             continue
+        if any(x.get("bridged") or x["time"] not in lookup or
+               lookup[x["time"]].track_id != f.track_id for x in rows):
+            continue
+        if len({x["segment"] for x in rows}) != 1:
+            continue
         if not (dist(mid, q) < incoming and dist(after, q) < outgoing):
             continue
         cos = sum((y - x) * (z - y) for x, y, z in zip(a, q, b)) / (incoming * outgoing)
@@ -147,6 +153,10 @@ def score(samples, pitch, analysis):
         if cos < 0.76 or speed_ratio > 1.8 or speed_ratio < 0.55:
             boost(scores, t, 2, 95)
             contacts.append(event("C", "direct_touch_candidate", rows[0]["time"], rows[-1]["time"]))
+    for touch in quick_touches(segments(motion, lookup), pitch):
+        if not any(e["start"] <= touch["evidence"]["contact"] <= e["end"]
+                   and e["category"] == "C" for e in contacts):
+            contacts.append(touch)
     # Apply interaction evidence before looking for uncovered windows as well.
     apply_events(scores, contacts + analysis.get("events", []))
     return scores, contacts

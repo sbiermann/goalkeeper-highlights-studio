@@ -856,3 +856,12 @@ Use `analyze VIDEO --output EXISTING --reclassify-only --football-review --qwen-
 - Add per-frame threat, keeper and situation scores, short-contact evidence,
   additional source-wide search windows, score-based cuts and video diagnostics.
 - Remove corner prompts while retaining legacy profiles and comparison plans.
+
+## 0.16.52 – Keeper continuity and actor-aware score review
+
+- Reject abrupt handovers in live tracking and reconcile observed keeper tracks
+  independently per source in read-only score review. Show original and effective
+  IDs, confidence and reasons in the report and diagnostic videos.
+- Protect short redirects and controlled stops without requiring continued play.
+  Include observed releases in the score and distinguish field clearances and
+  restart setup from independent threats. Keep demoted clips for inspection.

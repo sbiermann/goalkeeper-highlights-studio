@@ -1,6 +1,6 @@
 # Goalkeeper Highlights Studio
 
-**Version 0.16.30 (V16.0.30) – Entwicklungsstand**
+**Version 0.16.52 – Entwicklungsstand**
 
 ### Torwartauswahl
 
@@ -705,3 +705,44 @@ Die Diagnosevideos `score_*.mp4` zeigen den Verlauf pro Vorschlag.
 Unklare Kategorien verhindern keinen Clip. Nahe oder hoch fliegende Bälle
 können in der Kameraprojektion täuschen. Auch bereits aussortierte Szenen
 können wieder erscheinen.
+
+### Torwartzuordnung und Spielkontext prüfen (0.16.52)
+
+Für einen Vergleich mit vorhandenen Analysedaten denselben Ausgabeordner und
+denselben Quellordner wie bei der ursprünglichen Analyse verwenden. Die
+gespeicherte Kalibrierung bleibt gültig. Ein Aufruf verarbeitet alle Dateien
+im Manifest in ihrer ursprünglichen Reihenfolge.
+
+```powershell
+goalkeeper-highlights math-review $out --source $src --score-review --review-clips --diagnostic-video
+```
+
+Der Lauf liest die SQLite-Datenbank unverändert ein. Er nutzt vorhandene
+Ballmessungen erneut und sucht nur bei fehlendem oder ungültigem Cache im
+jeweiligen Fenster nach Bällen. Es gibt keinen neuen vollständigen
+Trackinglauf und keine Qwen-Auswertung. Ohne `--source` stehen die dichteren
+Ballmessungen und der Videoexport nicht zur Verfügung.
+
+- Die Torwartzuordnung wird in jeder Datei separat geprüft. Kurze Sprünge
+  werden anhand der Position und der sichtbaren Körperhöhe bewertet. Längere
+  Korrekturen erfordern eine durchgehend gemessene Person und wiederholte
+  Bestätigungen davor und danach. Es werden keine Personen hinzuerfunden.
+- Direkte Pässe und kontrollierte Ballannahmen zählen auch außerhalb des
+  Strafraums und ohne anschließendes Weiterspielen. Die Anwendung wertet
+  keinen Schiedsrichterpfiff aus.
+- Eine Klärung durch einen Feldspieler ohne weitere Gefahr oder die Vorbereitung eines Standards
+  kann trotz hohem Rohwert in `uncertain_clips` landen. Ausgeführte
+  Hereingaben, Torgefahr und Torwartaktionen werden gesondert geprüft.
+  Bei verdecktem Ball kann eine deutliche Torwartbewegung im besetzten
+  Strafraum den Vorschlag erhalten.
+- Jeder Lauf schreibt einen eigenen Ordner unter `debug/math_review`.
+  `review_clips` enthält die Auswahl, `uncertain_clips` die Prüffälle.
+  Für den Vergleich zwischen Läufen die Quelldatei und Zeit verwenden,
+  da sich die laufenden Clipnummern ändern können.
+- `football.sources[].identity_review` in `report.json` enthält die Anzahl
+  geänderter Frames und die Zeitintervalle mit ursprünglicher und verwendeter
+  Track-ID. Die Diagnosevideos zeigen beide IDs, Konfidenz und Entscheidungsgrund.
+  Bei beidseitig gestützten Korrekturen wird der kleinere verfügbare
+  Konfidenzwert der beiden Randbeobachtungen angezeigt. Ein Fragezeichen
+  kennzeichnet einen unbekannten Wert. `selection_reason` erklärt die Auswahl,
+  `score_timeline` bleibt zum Vergleich vor der Kontextprüfung erhalten.

@@ -81,12 +81,17 @@ class BallObservation:
 def people_at(store: Any, timestamp: float) -> tuple[Box | None, tuple[Box,...]]:
     """Read confirmed keeper and other persons from the same cached frame."""
     row=store.connection.execute(
-        """SELECT f.frame_index,f.keeper_track_id,f.keeper_identity_status FROM detections d
+        """SELECT f.frame_index,f.keeper_track_id,f.keeper_identity_status,f.timestamp FROM detections d
            JOIN frames f ON d.frame_index=f.frame_index
            WHERE d.class_id=0 AND d.timestamp BETWEEN ? AND ?
            ORDER BY ABS(f.timestamp-?) LIMIT 1""",
         (timestamp-OBSERVATION_TOLERANCE,timestamp+OBSERVATION_TOLERANCE,timestamp)).fetchone()
-    if row is None or row[2] not in ("confirmed","legacy") or row[1] is None:
+    review = getattr(store, "review_identity", None)
+    if row is None or (review is not None and row[3] != timestamp):
+        return None,()
+    decision = review.get(row[3]) if review is not None else None
+    track = decision.track if decision else row[1] if row[2] in ("confirmed","legacy") else None
+    if track is None:
         return None,()
     keeper=None;others=[]
     for person in store.connection.execute(
@@ -95,7 +100,7 @@ def people_at(store: Any, timestamp: float) -> tuple[Box | None, tuple[Box,...]]
         box=tuple(map(float,person[1:]))
         if not valid_box(box):
             continue
-        if person[0]==row[1]:
+        if person[0]==track:
             if keeper is None:
                 keeper=box
         else:

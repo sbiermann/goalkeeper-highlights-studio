@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 from .models import Box
+from .review_identity import discontinuity
 from .keeper_appearance import _appearance_histogram, _hist_similarity, _shirt_contrast, clothing_scores, clothing_visibility
 
 PERSON_CLASS = 0
@@ -191,6 +192,16 @@ class KeeperIdentity:
              **{key: round(float(value), 5) for key, value in item[2].items()}}
             for item in scored[:3]
         ]
+        # Do not let an impossible handover defeat an observed continuous
+        # track. Retain the normal clothing checks and source-reset behavior.
+        elapsed = timestamp - self.last_seen_timestamp
+        if self.track_id is not None and not self.source_reset_pending and 0 < elapsed <= .6:
+            plausible = [item for item in scored if not discontinuity(self.last_box, item[1], elapsed)]
+            if not plausible:
+                self.pending_track_id, self.pending_count = None, 0
+                self.last_match_reason = discontinuity(self.last_box, scored[0][1], elapsed)
+                return None
+            scored = plausible
         if self.include_socks:
             threshold = float(self.cfg.get("clothing_min_part_similarity", .55))
             eligible = [item for item in scored if item[2]["clothing_visible"] and item[2]["reference_colour"] >= threshold]

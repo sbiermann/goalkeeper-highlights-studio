@@ -220,13 +220,27 @@ def render(path: Path, source, times, values, result, store, *, pitch=None, foot
                 cv2.LINE_AA,
             )
             if scores is not None:
+                decision = getattr(store, "review_identity", {}).get(stamp)
+                if decision and abs(stamp - t) <= min(0.025, 0.51 / fps):
+                    track = decision.track if decision.track is not None else "?"
+                    confidence = f"{decision.confidence:.0%}" if decision.confidence is not None else "?"
+                    raw = decision.original if decision.original is not None else "?"
+                    detail = f"TW Track {track}  |  zuvor {raw}  |  Konfidenz {confidence}  |  {decision.reason}"
+                    scale = min(.68, (frame.shape[1]-24) / max(1, cv2.getTextSize(
+                        detail, cv2.FONT_HERSHEY_SIMPLEX, 1, 1)[0][0]))
+                    cv2.rectangle(frame, (0, 68), (frame.shape[1], 100), (20, 20, 20), -1)
+                    cv2.putText(frame, detail, (10, 90), cv2.FONT_HERSHEY_SIMPLEX,
+                                scale, (255, 220, 100), 1, cv2.LINE_AA)
                 _, danger, keeper, situation, total = scores[stamp]
                 y = frame.shape[0]-70
                 cv2.rectangle(frame,(0,y),(frame.shape[1],y+70),(20,20,20),-1)
                 cv2.putText(frame,f"Score {total}   Gefahr {danger}   TW {keeper}   Situation {situation}",
                             (10,y+23),cv2.FONT_HERSHEY_SIMPLEX,.65,(255,255,255),2)
+                reason = (football or {}).get("selection_reason", "")
+                if reason and frame.shape[1] >= 900:
+                    cv2.putText(frame,reason,(10,y+47),cv2.FONT_HERSHEY_SIMPLEX,.56,(220,220,220),1)
                 history = times[max(0,i-100):i+1]
-                line = [(10+j*5,y+65-int(scores[v][4]*.34)) for j,v in enumerate(history)]
+                line = [(max(10, frame.shape[1]-520)+j*5,y+65-int(scores[v][4]*.34)) for j,v in enumerate(history)]
                 if len(line)>1:
                     cv2.polylines(frame,[np.int32(line)],False,(50,220,230),2)
             writer.write(frame)

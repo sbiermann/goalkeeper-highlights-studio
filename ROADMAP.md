@@ -356,3 +356,10 @@ Use `analyze VIDEO --output EXISTING --reclassify-only --football-review --qwen-
 - [x] Review all sources for unlabelled action, direct touches and possible
   off-screen corners. Keep action comparisons and diagnostic timelines.
 - [ ] Check extra proposals and missed events on independent full matches.
+
+## 0.16.52 – Identity and football context
+
+- [x] Reconcile continuous keeper tracks across disputed intervals per source,
+  retain quick touches, and route isolated clearances and setup to review.
+- [ ] Validate handovers, shots, executed restarts and borderline exclusions
+  on further full matches with independent manual review.
