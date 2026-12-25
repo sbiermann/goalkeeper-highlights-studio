@@ -361,6 +361,13 @@ def main() -> int:
             sources = report["football"]["sources"]
             clips = [g for src in sources for g in src["proposals"]]
             print(f"Score-Review: {len(clips)} Clips, davon {sum(g['score_only'] for g in clips)} zusätzlich")
+            previous = report["football"].get("previous_review", {})
+            if previous.get("status") == "compared":
+                missing = sum(g["status"] == "missing" for g in previous["lost"])
+                print(f"Vergleich: {len(previous['added'])} neu, "
+                      f"{len(previous['lost']) - missing} zurückgestellt, {missing} entfallen")
+            else:
+                print("Kein vergleichbarer früherer Score-Review vorhanden.")
         print(f"Mathematik-Report: {report['report']}")
         return int(report["status"]!="completed")
     if args.command == "debug-export":

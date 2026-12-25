@@ -1,6 +1,6 @@
 # Goalkeeper Highlights Studio
 
-**Version 0.16.52 – Entwicklungsstand**
+**Version 0.16.53 – Entwicklungsstand**
 
 ### Torwartauswahl
 
@@ -746,3 +746,38 @@ Ballmessungen und der Videoexport nicht zur Verfügung.
   Konfidenzwert der beiden Randbeobachtungen angezeigt. Ein Fragezeichen
   kennzeichnet einen unbekannten Wert. `selection_reason` erklärt die Auswahl,
   `score_timeline` bleibt zum Vergleich vor der Kontextprüfung erhalten.
+
+### Torwartreaktionen und Vergleich mit dem letzten Lauf (0.16.53)
+
+Der bisherige Aufruf mit `--score-review` genügt. Für den Vergleich mit einer
+dichten Ballsuche erneut `--source` angeben und den bisherigen Ausgabeordner
+beibehalten. Jede Quelldatei wird unabhängig über ihre gesamte Länge geprüft,
+bevor die Auswahl der Clips erfolgt.
+
+Bei mindestens fünf weiteren Personen im Strafraum (Median im Zeitfenster)
+und einer Torwartbewegung um mindestens 0,75 sichtbare Körperhöhen innerhalb
+einer Sekunde prüft das Programm die gewählte Ballbahn und alternative
+Messungen. Ein bislang ungedecktes Zeitfenster kann eine zusätzliche
+Ballsuche auslösen. Eine Ausführung benötigt mindestens drei zusammenhängende
+Ballpositionen mit gerichteter Bewegung über mehr als 7,5 % der im Bild
+gemessenen Torbreite in 0,1 bis 0,5 Sekunden. Hohe Flugbälle dürfen oberhalb
+der Bodenmarkierungen verlaufen.
+
+Treffen alle drei Hinweise zusammen, erhält die Spielsituation 90 Punkte.
+`reactive_delivery_candidate` ist ein Vorschlag der Kategorie D, auch ohne
+Torwartkontakt. Ob ein Freistoß, eine Ecke oder eine andere Hereingabe zu
+sehen ist, bleibt offen. Im Report zeigt
+`football.sources[].reaction_review.combined_events` die Messwerte und die
+verwendete Bahn (`selected` oder `alternative`).
+
+`football.previous_review` vergleicht den Lauf automatisch mit dem letzten
+erfolgreichen Score-Review desselben Ausgabeverzeichnisses mit gleicher
+Quellzeitleiste, demselben Messmodus und denselben Kandidatenindizes.
+Die Zuordnung erfolgt nach Quelldatei und Aktionszeit mit 0,25 Sekunden
+Toleranz, ohne Vor- und Nachlauf. `retained` ordnet alte und neue Clipnummern
+einander zu, `added` enthält neue Vorschläge. Unter `lost` stehen entfallene
+Vorschläge (`missing`) sowie in die Prüfliste verschobene Szenen (`demoted`
+mit `uncertain_ids`). Zeiten unter `local_start` und `local_end` beziehen sich
+auf die jeweilige Quelldatei. Ohne passenden Vorlauf erscheint
+`no_comparable_run`. Eine Änderung der Auswahl allein sagt noch nichts über
+die tatsächliche Qualität einer Szene aus.

@@ -363,3 +363,10 @@ Use `analyze VIDEO --output EXISTING --reclassify-only --football-review --qwen-
   retain quick touches, and route isolated clearances and setup to review.
 - [ ] Validate handovers, shots, executed restarts and borderline exclusions
   on further full matches with independent manual review.
+
+## 0.16.53 – Executed deliveries
+
+- [x] Check full-source reactions, high flights and alternative measurements
+  before selecting clips. Track selection changes between compatible reviews.
+- [ ] Check the delivery rule against further camera angles and matches,
+  including aerial clearances and non-executed restarts.

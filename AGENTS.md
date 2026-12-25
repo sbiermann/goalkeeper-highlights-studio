@@ -22,6 +22,14 @@ Goalkeeper Highlights Studio analyzes football video from a fixed camera behind 
   picking up, receiving, clearing and passing highly even beyond the penalty
   area. A direct pass needs no minimum possession time. Keep approach, contact
   and follow-through. Distinguish genuine velocity changes from mere proximity.
+- Evaluate keeper reactions across the entire source before applying the clip
+  threshold. Crowd and movement can trigger a second search. Require coherent
+  measured ball travel for the independent delivery score. Include high flights
+  outside the ground polygon. Never infer a touch, whistle or specific restart
+  from these cues. Preserve the selected trajectory when checking alternatives.
+- Compare review selections using the same source and unpadded action times.
+  Surface both missing and demoted proposals. Treat these as review changes,
+  not verified misses or improvements in accuracy.
 - Evaluate threat, keeper interaction and game situation independently across
   every source. Take the strongest evidence. Increase threat on approach to
   the penalty area, six-yard area and goal. Let threat fall as play moves away

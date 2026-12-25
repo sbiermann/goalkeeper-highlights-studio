@@ -396,9 +396,17 @@ def math_review(output: Path, *, indices: list[int] | None = None,
             from . import football_math as football
             from .pitch import calibration
             pitches = calibration(output,payload,store,calibrate)
+        reactions = {}
         if score_review:
             from .review_identity import prepare
+            from .review_reactions import reaction_seeds
             identity_reports = prepare(store, manifest.files)
+            # Compute context on each whole source before any candidate slicing.
+            source_frames = {}
+            for item in manifest.files:
+                samples = football.frames(store, item.global_start_seconds, item.global_end_seconds)
+                source_frames[item.path] = samples
+                reactions[item.path] = reaction_seeds(samples, pitches[item.path])
         parent = output/"debug"/"math_review"
         parent.mkdir(parents=True,exist_ok=True)
         root = Path(mkdtemp(prefix="run_",dir=parent))
@@ -472,7 +480,8 @@ def math_review(output: Path, *, indices: list[int] | None = None,
                     if four_categories:
                         pitch = pitches[item.path]
                         analysis = football.detect(fused,observations,shifts,scene["math"],native_rules,
-                                                   football.frames(store,start,end),pitch)
+                                                   football.frames(store,start,end),pitch,
+                                                   reactions=reactions.get(item.path))
                         scene["football_native"] = analysis
                         overlay = {"pitch":pitch,"football":analysis}
                     if diagnostic_video and not score_review:
@@ -503,8 +512,10 @@ def math_review(output: Path, *, indices: list[int] | None = None,
                 if progress:
                     progress(1.,f"A/B/C/D: {item.name}")
                 observed = cached_observations(store,lo,hi,rules.confidence)
-                samples = football.frames(store,lo,hi)
-                scan = football.detect(observed,observed,{},{"actions":[]},rules,samples,pitches[item.path])
+                samples = source_frames[item.path] if score_review else football.frames(store,lo,hi)
+                seeds = reactions.get(item.path)
+                scan = football.detect(observed,observed,{},{"actions":[]},rules,samples,pitches[item.path],
+                                       reactions=seeds)
                 events = [dict(e,origin="cached") for e in scan["events"]]
                 for scene in report["scenes"]:
                     if scene["source"]==item.path and "football_native" in scene:
@@ -518,9 +529,9 @@ def math_review(output: Path, *, indices: list[int] | None = None,
                     overlay_path = {r["time"]:r for r in scan["motion"]["path"]}
                     covered = [(s["start"],s["end"]) for s in source_scenes
                                if s.get("native_search",{}).get("status")=="completed"]
-                    windows = list(scoring.search_windows(scores,covered,lo,hi))
+                    windows = list(scoring.search_windows(scores,covered,lo,hi,reaction_times=seeds))
                     extras = scoring.additional(output,native_manifest,store,detector,samples,observed,
-                        pitch,rules,windows,refresh_cache,progress) if detector else []
+                        pitch,rules,windows,refresh_cache,progress,reactions=seeds) if detector else []
                     scan.update(search_windows=windows, extra_searches=extras)
                     for extra_window in extras:
                         if "error" in extra_window:
@@ -554,7 +565,16 @@ def math_review(output: Path, *, indices: list[int] | None = None,
                 if score_review:
                     scan["action_proposals"]=proposals
                     from .review_context import select
-                    events.extend(contacts)
+                    # A cached trajectory and a denser search can see the same burst.
+                    flights = []
+                    for contact in contacts:
+                        if contact["kind"] == "reactive_delivery_candidate":
+                            if any(e["start"] <= contact["end"] and contact["start"] <= e["end"]
+                                   for e in flights):
+                                continue
+                            flights.append(contact)
+                        events.append(contact)
+                    scan["reaction_review"]["combined_events"] = flights
                     proposals=scoring.edit(scores,events,proposals,lo,hi)
                     uncertain=[u for u in uncertain if not any(
                         p["start"]<=u["end"] and p["end"]>=u["start"] for p in proposals)]
@@ -627,6 +647,9 @@ def math_review(output: Path, *, indices: list[int] | None = None,
             report["native_counts"] = dict(Counter(s.get("math_native",{}).get("status","unknown") for s in report["scenes"]))
             if any(s["native_search"]["status"]!="completed" for s in report["scenes"]):
                 report["status"] = "completed_with_errors"
+        if score_review:
+            from .review_changes import compare_previous
+            report["football"]["previous_review"] = compare_previous(parent, report)
         report["wall_seconds"] = round(perf_counter()-started,3)
         report["report"] = str(path)
         path.write_text(json.dumps(report,indent=2,ensure_ascii=False),encoding="utf-8")

@@ -25,7 +25,7 @@ def score(samples, pitch, analysis):
     motion = analysis["motion"]
     bad = set(motion["ambiguous_times"])
     chain = []
-    contacts = []
+    contacts = list(analysis.get("reaction_review", {}).get("events", []))
     crowd = {}
     last = None
     for f in samples:
@@ -169,11 +169,20 @@ def merge_scores(target, source):
                 boost(target, t, j, row[j])
 
 
-def search_windows(scores, covered, lo, hi):
+def search_windows(scores, covered, lo, hi, *, reaction_times=()):
     """Expand activity seeds, subtract measured windows and split long runs."""
+    # Preserve exact time lists for existing tile-cache entries. Only schedule
+    # a new window for a reaction outside the ordinary search and native scans.
+    normal = list(_windows((t for t, row in scores.items() if row[4] >= 35), covered, lo, hi))
+    yield from normal
+    if reaction_times:
+        yield from _windows(sorted(reaction_times), [*covered, *normal], lo, hi)
+
+
+def _windows(times, covered, lo, hi):
     spans = []
-    for t, row in scores.items():
-        if row[4] < 35 or any(a <= t < b for a, b in covered):
+    for t in times:
+        if any(a <= t < b for a, b in covered):
             continue
         if spans and t - 3 <= spans[-1][1]:
             spans[-1][1] = min(hi, t + 4)
@@ -188,7 +197,7 @@ def search_windows(scores, covered, lo, hi):
 
 
 def additional(
-    output, manifest, store, detector, samples, observed, pitch, rules, windows, refresh, progress
+    output, manifest, store, detector, samples, observed, pitch, rules, windows, refresh, progress, *, reactions=None
 ):
     from .football_math import detect
     from .math_native import measurements
@@ -223,7 +232,8 @@ def additional(
                 if not any(x.timestamp == y.timestamp and iou(x.box, y.box) >= 0.5 for y in base)
             ]
             item["analysis"] = detect(
-                fused, base, shifts, {"actions": []}, replace(rules, confidence=0.06), frames, pitch
+                fused, base, shifts, {"actions": []}, replace(rules, confidence=0.06), frames, pitch,
+                reactions=reactions,
             )
             if diag["decoded"] != len(times):
                 item["error"] = "incomplete decode"
@@ -263,7 +273,7 @@ def apply_events(scores, events):
             column, value = 2, 90
         elif k in ("possible_goal_line_crossing", "possible_woodwork", "rising_shot_candidate"):
             column, value = 1, 100
-        elif k in ("possible_corner", "opponent_corner_candidate", "penalty_candidate"):
+        elif k in ("possible_corner", "opponent_corner_candidate", "penalty_candidate", "reactive_delivery_candidate"):
             value = 90
         if value:
             for t in times[bisect_left(times, e["start"]) : bisect_left(times, e["end"] + 0.00001)]:

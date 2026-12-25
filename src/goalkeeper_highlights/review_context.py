@@ -113,6 +113,8 @@ def assess(
     group: dict, paths: list[list[Measurement]], frames: dict[float, Frame], pitch: Pitch, scores: dict
 ) -> str:
     """Only demote isolated weak evidence. Preserve independent shots/contacts."""
+    if "reactive_delivery_candidate" in group["kinds"]:
+        return "keeper_reaction_with_flight"
     if set(group["kinds"]) - {"clearance_candidate"}:
         return "independent_action"
     if not group["score_only"] and not group["kinds"]:

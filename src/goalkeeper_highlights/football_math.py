@@ -380,7 +380,7 @@ def restarts(balls: list[BallObservation], lookup: dict, pitch: Pitch, checks=No
     return events
 
 
-def detect(values, originals, shifts, baseline, rules, samples, pitch):
+def detect(values, originals, shifts, baseline, rules, samples, pitch, *, reactions=None):
     from .math_review import global_motion
 
     lookup = {f.time: f for f in samples}
@@ -413,7 +413,7 @@ def detect(values, originals, shifts, baseline, rules, samples, pitch):
             else:
                 current = e
                 merged.append(current)
-    return {
+    result = {
         "motion": motion,
         "filter": audit,
         "bridges": links,
@@ -424,6 +424,11 @@ def detect(values, originals, shifts, baseline, rules, samples, pitch):
         "keeper_frames": sum(f.keeper is not None for f in samples),
         "corner_areas": len(pitch.corners),
     }
+    if reactions is not None:
+        from .review_reactions import review
+
+        result["reaction_review"] = review(motion, lookup, pitch, reactions, kept, shifts)
+    return result
 
 
 def plan(events: list[dict], snapshot: list[dict], lo: float, hi: float) -> list[dict]:

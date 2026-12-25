@@ -865,3 +865,12 @@ Use `analyze VIDEO --output EXISTING --reclassify-only --football-review --qwen-
 - Protect short redirects and controlled stops without requiring continued play.
   Include observed releases in the score and distinguish field clearances and
   restart setup from independent threats. Keep demoted clips for inspection.
+
+## 0.16.53 – Reactions before score selection
+
+- Scan every source for keeper reactions in crowded areas. Recheck alternative
+  measured paths, including high flights, and score a coherent delivery at 90
+  independently of contact and historical proposals.
+- Keep existing search windows reusable and compare action cores with the
+  last compatible completed score review. Report new, missing, retained and
+  demoted proposals per source.
